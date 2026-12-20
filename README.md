@@ -10,9 +10,37 @@ Download: [Nexus Mods](https://www.nexusmods.com/stateofdecay2/mods/1885)
 Save editor idea: Community Editor by KaiHeilos (Nexus mod 45). No code from it is used.
 Icons and texts are read from the game files on the player's PC. No game files are in this repository.
 
-## Source code
+## Build
 
-The source code will be added here.
+Needs [Rust](https://rustup.rs) (stable) on Windows.
+
+```
+cd sod2tuner
+cargo build --release
+```
+
+The exe is `sod2tuner\target\release\sod2tuner.exe`. The Nexus file is built from this code the same way.
+
+Folders:
+
+- `sod2tuner` - the program (egui window).
+- `sod2pak` - reads and writes the game's `.pak` and `.uasset` files.
+- `sod2save` - reads and writes save files.
+
+## Experimental: "Base slots" page
+
+This page is **not finished**. It is hidden in the Nexus build.
+
+The idea: move the slots of a base and add your own slots. This needs changes in the game engine. That work is in progress.
+
+If you want to look at it anyway:
+
+```
+cd sod2tuner
+cargo build --release --features base_slots
+```
+
+Use it only on a copy of your saves. It can break your base.
 
 ## License
 
