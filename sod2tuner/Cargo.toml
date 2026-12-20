@@ -1,0 +1,21 @@
+[package]
+name = "sod2tuner"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+sod2pak = { path = "../sod2pak" }
+eframe = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+texture2ddecoder = "0.1.2"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+sod2save = { version = "0.1.0", path = "../sod2save" }
+
+[features]
+# base_slots: experimental "Base slots" page, off by default. Build with --features base_slots
+default = []
+base_slots = []
+
+[profile.release]
+opt-level = 3
