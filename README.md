@@ -42,6 +42,10 @@ cargo build --release --features base_slots
 
 Use it only on a copy of your saves. It can break your base.
 
+## Support
+
+If the tool helps you, you can buy me a coffee: [ko-fi.com/pfadfinder](https://ko-fi.com/pfadfinder)
+
 ## License
 
 GPL-3.0. See [LICENSE](LICENSE).
