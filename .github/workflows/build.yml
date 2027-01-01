@@ -46,7 +46,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: tests-${{ matrix.name }}
-          path: sod2tuner/target/release/deps/sod2tuner-*.exe
+          path: sod2tuner/target/release/**/sod2tuner-*.exe
           retention-days: 3
           if-no-files-found: error
   libraries:
