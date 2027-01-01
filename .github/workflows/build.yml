@@ -42,6 +42,13 @@ jobs:
           path: sod2tuner/target/release/sod2tuner.exe
           retention-days: 14
           if-no-files-found: error
+      # the tests that need the game's own files run on a PC that has the game
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tests-${{ matrix.name }}
+          path: sod2tuner/target/release/deps/sod2tuner-*.exe
+          retention-days: 3
+          if-no-files-found: error
   libraries:
     runs-on: windows-latest
     timeout-minutes: 20
