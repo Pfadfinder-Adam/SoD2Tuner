@@ -1,93 +1,167 @@
-//! Vehicles in the save.
+//! Vehicles on the maps: fuel, health of the parts, trunk.
+use super::tree::*;
 use super::*;
+use sod2save::Save;
 
-/// (map index, vehicle collection) for every map in the save
-pub(super) fn vcolls(s: &sod2save::Save) -> Vec<(usize, &Vec<Prop>)> {
-    let Some(ms) = get(&s.props, "MapSaveCollection").map(kids).and_then(|k| get(k, "MapSaves")) else { return vec![] };
-    items(ms).iter().enumerate().filter_map(|(i, m)| if let Val::Props(p) = m { get(p, "VehicleCollection").and_then(|v| if let Val::Props(v) = &v.val { Some((i, v)) } else { None }) } else { None }).collect()
-}
-pub(super) fn vcoll_mut(s: &mut sod2save::Save, m: usize) -> Option<&mut Vec<Prop>> {
-    let ms = get_mut(&mut s.props, "MapSaveCollection").and_then(kids_mut).and_then(|k| get_mut(k, "MapSaves")).and_then(items_mut)?;
-    match ms.get_mut(m) { Some(Val::Props(p)) => get_mut(p, "VehicleCollection").and_then(kids_mut), _ => None }
-}
-pub(super) fn veh_mut(vc: &mut [Prop], v: usize) -> Option<&mut Vec<Prop>> {
-    match get_mut(vc, "VehicleSaves").and_then(items_mut)?.get_mut(v) { Some(Val::Props(p)) => Some(p), _ => None }
-}
-pub(super) fn fval(ps: &[Prop], k: &str) -> f32 { match get(ps, k).map(|p| &p.val) { Some(Val::F32(x)) => *x, _ => 0.0 } }
+/// "Fix" sets all of them to 1
+const RATIOS: [&str; 4] = ["FuelRatio", "EngineHealthRatio", "FrameHealthRatio", "GasTankHealthRatio"];
 
-pub struct Veh { pub(super) map: usize, pub(super) idx: usize, pub(super) class: String, pub(super) fuel: f32, pub(super) engine: f32, pub(super) frame: f32, pub(super) tank: f32, pub(super) body: f32, pub(super) slots: usize, pub(super) cells: Vec<Cell> }
+/// One vehicle; `map` and `idx` are its place in the save.
+pub struct Veh {
+    pub(super) map: usize,
+    pub(super) idx: usize,
+    pub(super) class: String,
+    pub(super) fuel: f32,
+    pub(super) engine: f32,
+    pub(super) frame: f32,
+    pub(super) tank: f32,
+    /// mean of all zones of the body
+    pub(super) body: f32,
+    pub(super) slots: usize,
+    pub(super) cells: Vec<Cell>,
+}
 
-pub(super) fn vehicles(s: &sod2save::Save) -> Vec<Veh> {
-    let mut out = vec![];
-    for (m, vc) in vcolls(s) {
-        let classes = get(vc, "VehicleClasses").map(items).unwrap_or(&[]);
-        let lib = get(vc, "ItemLibrary").map(kids).unwrap_or(&[]);
-        for (i, v) in get(vc, "VehicleSaves").map(items).unwrap_or(&[]).iter().enumerate() {
-            let Val::Props(p) = v else { continue };
-            let class = match classes.get(ival(p, "VehicleClassIndex") as usize) { Some(Val::Str(s)) => s.s.clone(), _ => String::new() };
-            let zones: Vec<f32> = get(p, "ZoneHealthRatios").map(items).unwrap_or(&[]).iter().filter_map(|z| if let Val::F32(x) = z { Some(*x) } else { None }).collect();
-            let body = if zones.is_empty() { 1.0 } else { zones.iter().sum::<f32>() / zones.len() as f32 };
-            let sl = get(p, "Inventory").map(kids).and_then(|k| get(k, "Slots"));
-            out.push(Veh { map: m, idx: i, class, fuel: fval(p, "FuelRatio"), engine: fval(p, "EngineHealthRatio"), frame: fval(p, "FrameHealthRatio"), tank: fval(p, "GasTankHealthRatio"), body,
-                slots: sl.map(|s| items(s).len()).unwrap_or(0), cells: sl.map(|s| cells_of(lib, s)).unwrap_or_default() });
+/// The first two numbers are the map and the vehicle on it.
+pub enum VAct {
+    Del(usize, usize),
+    F32(usize, usize, &'static str, f32),
+    Fix(usize, usize),
+    FixAll,
+    /// map, item of its library, number of pieces
+    Count(usize, usize, i32),
+    /// the last number is the slot of the trunk
+    Remove(usize, usize, usize),
+    /// class of the item, slots of the trunk
+    Add(usize, usize, String, usize),
+}
+
+pub(super) fn fval(ps: &[Prop], name: &str) -> f32 {
+    match get(ps, name).map(|p| &p.val) {
+        Some(Val::F32(x)) => *x,
+        _ => 0.0,
+    }
+}
+
+// ---- reading
+
+/// Mean health of the zones; 1 without zones.
+fn body_health(car: &[Prop]) -> f32 {
+    let zone = |v: &Val| if let Val::F32(x) = v { Some(*x) } else { None };
+    let zones: Vec<f32> = entries(car, "ZoneHealthRatios").iter().filter_map(zone).collect();
+    if zones.is_empty() {
+        1.0
+    } else {
+        zones.iter().sum::<f32>() / zones.len() as f32
+    }
+}
+
+fn vehicles_on(map: usize, fleet: &[Prop]) -> Vec<Veh> {
+    let classes = entries(fleet, "VehicleClasses");
+    let shelf = Shelf::of(part(fleet, "ItemLibrary"));
+    let class = |car: &[Prop]| {
+        let i = int_field(car, "VehicleClassIndex").and_then(|i| usize::try_from(i).ok());
+        i.and_then(|i| classes.get(i)).map_or(String::new(), |v| str_of(v).to_string())
+    };
+    let read = |(idx, v): (usize, &Val)| {
+        let car = fields(v);
+        let trunk = entries(part(car, "Inventory"), "Slots");
+        Veh {
+            map,
+            idx,
+            class: class(car),
+            fuel: fval(car, "FuelRatio"),
+            engine: fval(car, "EngineHealthRatio"),
+            frame: fval(car, "FrameHealthRatio"),
+            tank: fval(car, "GasTankHealthRatio"),
+            body: body_health(car),
+            slots: trunk.len(),
+            cells: shelf.cells(trunk),
         }
+    };
+    entries(fleet, "VehicleSaves").iter().enumerate().map(read).collect()
+}
+
+pub(super) fn vehicles(s: &Save) -> Vec<Veh> {
+    let maps = map_saves(s).into_iter().enumerate();
+    maps.flat_map(|(m, map)| vehicles_on(m, part(map, "VehicleCollection"))).collect()
+}
+
+// ---- changing
+
+fn fleet_mut(s: &mut Save, m: usize) -> Result<&mut Vec<Prop>, String> {
+    map_part_mut(s, m, "VehicleCollection")
+}
+
+fn car_mut(s: &mut Save, m: usize, v: usize) -> Result<&mut Vec<Prop>, String> {
+    entry_mut(fleet_mut(s, m)?, "VehicleSaves", v).ok_or_else(|| format!("no vehicle {v} on map {m}"))
+}
+
+fn trunk_mut(s: &mut Save, m: usize, v: usize) -> Result<&mut Vec<Val>, String> {
+    let trunk = part_mut(car_mut(s, m, v)?, "Inventory").and_then(|i| entries_mut(i, "Slots"));
+    trunk.ok_or_else(|| "the vehicle has no trunk".into())
+}
+
+fn repair(car: &mut [Prop]) {
+    for name in RATIOS {
+        set_val(car, name, Val::F32(1.0));
     }
-    out
+    for zone in entries_mut(car, "ZoneHealthRatios").into_iter().flatten() {
+        *zone = Val::F32(1.0);
+    }
 }
 
-pub enum VAct { Del(usize, usize), F32(usize, usize, &'static str, f32), Fix(usize, usize), FixAll, Count(usize, usize, i32), Remove(usize, usize, usize), Add(usize, usize, String, usize) }
-
-pub(super) fn fix_vehicle(p: &mut [Prop]) {
-    for k in ["FuelRatio", "EngineHealthRatio", "FrameHealthRatio", "GasTankHealthRatio"] { if let Some(x) = get_mut(p, k) { x.val = Val::F32(1.0) } }
-    if let Some(z) = get_mut(p, "ZoneHealthRatios").and_then(items_mut) { for x in z.iter_mut() { *x = Val::F32(1.0) } }
+fn repair_all(s: &mut Save) {
+    for m in 0..map_saves(s).len() {
+        let cars = fleet_mut(s, m).ok().and_then(|f| entries_mut(f, "VehicleSaves"));
+        cars.into_iter().flatten().filter_map(fields_mut).for_each(|car| repair(car));
+    }
 }
 
-/// one vehicle of a map
-fn veh_of(s: &mut sod2save::Save, m: usize, v: usize) -> Option<&mut Vec<Prop>> { vcoll_mut(s, m).and_then(|vc| veh_mut(vc, v)) }
-
-/// puts an item of the library (-1 = nothing) into a trunk slot
-fn set_trunk_slot(veh: &mut [Prop], slot: usize, item: i32) {
-    let slots = get_mut(veh, "Inventory").and_then(kids_mut).and_then(|k| get_mut(k, "Slots")).and_then(items_mut);
-    if let Some(Val::Props(s)) = slots.and_then(|a| a.get_mut(slot)) { set_val(s, "Index", Val::I32(item)) }
-}
-
-/// first empty slot of a trunk
-fn free_trunk_slot(vc: &[Prop], v: usize, cap: usize) -> Option<usize> {
-    let Val::Props(p) = get(vc, "VehicleSaves").map(items)?.get(v)? else { return None };
-    let slots = get(p, "Inventory").map(kids).and_then(|k| get(k, "Slots")).map(items)?;
-    slots.iter().take(cap).position(|x| matches!(x, Val::Props(q) if ival(q, "Index") < 0))
-}
-
-fn add_to_trunk(save: &mut sod2save::Save, db: &Db, (m, v, cap): (usize, usize, usize), class: &str) -> Result<(), String> {
-    // trunk has a fixed size: the item goes into the first empty slot
-    let of_map = |s| vcolls(s).into_iter().find(|(i, _)| *i == m).map(|(_, vc)| vc);
-    let Some(free) = of_map(save).and_then(|vc| free_trunk_slot(vc, v, cap)) else { return Err(t("Багажник полон.").into()) };
-    let cat = db.items.get(&class.to_lowercase()).ok_or("unknown item")?.cat.clone();
-    let lib = of_map(save).and_then(|vc| get(vc, "ItemLibrary").map(kids)).map(<[Prop]>::to_vec);
-    let tmpl = template(save, lib.as_deref(), &cat);
-    let vc = vcoll_mut(save, m).ok_or("no map")?;
-    let gi = lib_add(get_mut(vc, "ItemLibrary").and_then(kids_mut).ok_or("no library")?, db, class, tmpl)?;
-    if let Some(p) = veh_mut(vc, v) { set_trunk_slot(p, free, gi as i32) }
+/// The slot keeps its place: a trunk has a fixed number of them.
+fn empty_slot(s: &mut Save, (m, v): (usize, usize), slot: usize) -> Result<(), String> {
+    let found = trunk_mut(s, m, v)?.get_mut(slot).and_then(fields_mut);
+    set_val(found.ok_or_else(|| format!("no slot {slot} in the trunk"))?, "Index", Val::I32(-1));
     Ok(())
 }
 
-fn fix_all(save: &mut sod2save::Save) {
-    let maps: Vec<usize> = vcolls(save).iter().map(|(m, _)| *m).collect();
-    for m in maps {
-        let cars = vcoll_mut(save, m).and_then(|vc| get_mut(vc, "VehicleSaves")).and_then(items_mut);
-        for x in cars.into_iter().flatten() { if let Val::Props(p) = x { fix_vehicle(p) } }
-    }
+fn load_trunk(s: &mut Save, db: &Db, (m, v): (usize, usize), class: &str, capacity: usize) -> Result<(), String> {
+    let is_free = |slot: &Val| int_field(fields(slot), "Index").is_some_and(|i| i < 0);
+    let free = trunk_mut(s, m, v)?.iter().take(capacity).position(is_free);
+    let slot = free.ok_or_else(|| t("Багажник полон.").to_string())?;
+    attempt(s, |s| {
+        let ours = library(s).cloned();
+        let lib = part_mut(fleet_mut(s, m)?, "ItemLibrary").ok_or("the map has no vehicle item library")?;
+        let gi = new_item(lib, ours.as_deref(), db, class)?;
+        if let Some(slot) = trunk_mut(s, m, v)?.get_mut(slot).and_then(fields_mut) {
+            set_val(slot, "Index", Val::I32(gi));
+        }
+        Ok(())
+    })
 }
 
-pub(super) fn vapply(save: &mut sod2save::Save, db: &Db, a: VAct) -> Result<(), String> {
-    match a {
-        VAct::Del(m, v) => { let vs = vcoll_mut(save, m).and_then(|vc| get_mut(vc, "VehicleSaves")).and_then(items_mut).ok_or("no vehicles")?; if v < vs.len() { vs.remove(v); } }
-        VAct::F32(m, v, k, x) => if let Some(p) = veh_of(save, m, v) { set_val(p, k, Val::F32(x)) },
-        VAct::Fix(m, v) => if let Some(p) = veh_of(save, m, v) { fix_vehicle(p) },
-        VAct::FixAll => fix_all(save),
-        VAct::Count(m, gi, n) => { let vc = vcoll_mut(save, m).ok_or("no map")?; lib_set_count(get_mut(vc, "ItemLibrary").and_then(kids_mut).ok_or("no library")?, gi, n)?; }
-        VAct::Remove(m, v, si) => if let Some(p) = veh_of(save, m, v) { set_trunk_slot(p, si, -1) },
-        VAct::Add(m, v, class, cap) => add_to_trunk(save, db, (m, v, cap), &class)?,
+pub(super) fn vapply(s: &mut Save, db: &Db, act: VAct) -> Result<(), String> {
+    match act {
+        VAct::Del(m, v) => {
+            let gone = take_entry(fleet_mut(s, m)?, "VehicleSaves", v);
+            gone.map(drop).ok_or_else(|| format!("no vehicle {v} on map {m}"))
+        }
+        VAct::F32(m, v, name, x) => {
+            set_val(car_mut(s, m, v)?, name, Val::F32(x));
+            Ok(())
+        }
+        VAct::Fix(m, v) => {
+            repair(car_mut(s, m, v)?);
+            Ok(())
+        }
+        VAct::FixAll => {
+            repair_all(s);
+            Ok(())
+        }
+        VAct::Count(m, gi, n) => {
+            let lib = part_mut(fleet_mut(s, m)?, "ItemLibrary").ok_or("the map has no vehicle item library")?;
+            set_stack(lib, gi, n)
+        }
+        VAct::Remove(m, v, slot) => empty_slot(s, (m, v), slot),
+        VAct::Add(m, v, class, capacity) => load_trunk(s, db, (m, v), &class, capacity),
     }
-    Ok(())
 }

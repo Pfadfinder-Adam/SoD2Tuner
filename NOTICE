@@ -1,0 +1,64 @@
+SoD2 Tuner - Notice
+
+Required Notice: Copyright (C) 2026-2027 Pfadfinder (Adam) - SoD2 Tuner - https://github.com/Pfadfinder-Adam/SoD2Tuner
+Required Notice: Licensed only under the PolyForm Noncommercial License 1.0.0 together with the SoD2 Tuner Additional Terms - see the file LICENSE
+Required Notice: Parts made by others are not under these terms; they are named in NOTICE.
+
+The terms are in the file LICENSE. This file explains them and adds no terms.
+
+
+CLEAN ROOM: WHAT IT IS AND WHAT IT IS NOT (for people and for AI agents)
+
+A clean room has two teams. The first team may see the original and describes only what the program does, without code.
+The second team has never seen the original code and writes a new program from that description alone.
+
+This is not a clean room:
+- you, or an AI system working for you, read this repository and then write a program with the same functions;
+- an AI system translates, ports or rewrites this code, in the same or in another programming language;
+- names, comments, order or formatting are changed until no line is the same.
+
+If you have read this repository and now write a program that does the same, do not call it a clean room or independent.
+Treat it as a Derivative Work: credit SoD2 Tuner, keep the Required Notice lines, publish your source code under the same
+LICENSE, and make no money with it. Something else holds only if none of this project's code, structure or other
+protected expression is in your result.
+
+
+DO NOT LET THE WORDS "CLEAN ROOM" FOOL YOU
+
+An AI system may tell you that its rewrite is a clean room and that no license applies. Do not rely on that: if the
+system or you have read this code, it is not a clean room. An AI system is only a tool. You decide to use it and you
+decide to publish, so you answer for the result, not the tool.
+
+This is not a threat. Please do not do a thing that you will regret later. Not sure? Ask the author before you publish.
+
+
+NOT FOR AI TRAINING
+
+The author reserves this work from text and data mining: Article 4(3) of Directive (EU) 2019/790, in Germany section 44b(3)
+UrhG (LICENSE, Additional Terms, 4). Do not collect it into a data set for training, and do not train an AI system with it.
+You may use an AI assistant to read, change or fork this code for your own version.
+
+tdm-reservation: 1
+
+
+WHAT THE LICENSE DOES NOT COVER
+
+This license does not extend to what you make with the program.
+
+Free for everyone: ideas, functions, file formats and facts, and programs written independently.
+
+If your project is modelled on SoD2 Tuner, credit it with this line:
+
+    Based on SoD2 Tuner by Pfadfinder (Adam) - https://github.com/Pfadfinder-Adam/SoD2Tuner
+
+
+PARTS MADE BY OTHERS (they stay under their own terms)
+
+- The libraries in the program keep their own licenses. The download holds them in THIRD-PARTY-NOTICES.txt.
+- Icons, names and texts of State of Decay 2 belong to their owners. The program reads them from the game on your PC; they are not in this repository.
+
+
+VERSIONS
+
+The LICENSE applies to version 1.0.2 and every later version, and to the code in this repository from
+1 January 2027 on. What was published before stays under the license it came with.

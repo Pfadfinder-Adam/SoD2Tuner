@@ -21,7 +21,7 @@ fn map_part(ui: &mut egui::Ui, save: &sod2save::Save, acts: &mut Vec<CAct>) {
     }
     ui.horizontal_wrapped(|ui| {
         if tip_button(ui, t("🗺 Открыть всю карту"), "Все места и машины на карте станут разведанными.") { acts.push(CAct::Reveal); }
-        if tip_button(ui, t("📦 Сбросить лут"), "Игра забудет, какие контейнеры открыты: лут появится снова. Так делает Community Editor.") { acts.push(CAct::Loot); }
+        if tip_button(ui, t("📦 Сбросить лут"), "Игра забудет, какие контейнеры открыты: лут появится снова.") { acts.push(CAct::Loot); }
     });
 }
 
@@ -63,7 +63,7 @@ fn plague_part(ui: &mut egui::Ui, save: &sod2save::Save, acts: &mut Vec<CAct>) {
     let (hs, dead) = hearts(save);
     let infs = infestations(save);
     page::row(ui, |ui| {
-        if tip_button(ui, t("➕ Новое сердце"), "Спящее сердце на свободном месте из таблицы Community Editor. В игре не проверено.") { acts.push(CAct::HeartNew(0)); }
+        if tip_button(ui, t("➕ Новое сердце"), "Спящее сердце там, где игра уже ставила сердце. Нет такого места: на свободном месте карты. В игре не проверено.") { acts.push(CAct::HeartNew(0)); }
     }, |ui| { ui.label(f("Сердец: {}, уничтожено: {}", &[&hs.len(), &dead])); });
     for (n, h) in hs.iter().enumerate() { heart_row(ui, n, h, acts); }
     page::line(ui);
@@ -152,8 +152,9 @@ impl SaveTab {
             card(ui, "АНКЛАВЫ (этот сейв)", |ui| enclaves_part(ui, save, &mut self.encl_del, &mut acts));
             card(right, "ЧУМНЫЕ СЕРДЦА И ЗАРАЖЕНИЯ (этот сейв)", |ui| plague_part(ui, save, &mut acts));
             card(ui, "АККАУНТ (общий для всех сейвов)", |ui| account_part(ui, db, self.user.as_ref(), &mut acts));
-            ui.add(egui::Label::new(dim(t("Радио из Community Editor (перезарядка, заряды) не перенесено: в сейвах текущей версии игры этих данных нет.")).small()).wrap());
+            ui.add(egui::Label::new(dim(t("Радио (перезарядка, заряды) изменить нельзя: в сейвах текущей версии игры этих данных нет.")).small()).wrap());
         }));
+        if let Some(r) = self.waiting_heart(db, ui.ctx()) { self.status = r.unwrap_or_else(|e| f("Ошибка: {}", &[&e])); }
         for a in acts {
             let r = match a {
                 CAct::Outfits | CAct::Bounties | CAct::Boons | CAct::Daybreak | CAct::Prestige(_) if self.user.is_none() => continue,
@@ -171,6 +172,18 @@ impl SaveTab {
         Ok(done(r))
     }
 
+    /// The new heart waits until the map is read from the game files; without them only the places in the save are used.
+    fn waiting_heart(&mut self, db: &Db, ctx: &egui::Context) -> Option<Result<String, String>> {
+        let m = self.heart_wait?;
+        let save = self.save.as_ref()?;
+        let archetype = map_saves(save).get(m).map(|p| sval(p, "MapArchetype")).unwrap_or_default();
+        let world = self.map.world(&archetype, db, ctx)?;
+        self.heart_wait = None;
+        let spots = world.map(|w| map_data::heart_spots(save, m, &w)).unwrap_or_default();
+        let pick = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        Some(self.edit(|s| spawn_heart(s, m, &spots, pick), |_| t("Сердце добавлено.").into()))
+    }
+
     fn community_act(&mut self, a: CAct) -> Result<String, String> {
         match a {
             CAct::Rel(m, id, r) => self.edit(|s| set_rel(s, m, id, r), |n| f("Отношения изменены: {}", &[&n])),
@@ -179,10 +192,7 @@ impl SaveTab {
                 self.encl_del = None;
                 Ok(r)
             }
-            CAct::HeartNew(m) => {
-                let k = self.status.len();
-                self.edit(|s| spawn_heart(s, m, k * 7919), |_| t("Сердце добавлено.").into())
-            }
+            CAct::HeartNew(m) => { self.heart_wait = Some(m); Ok(t("Читаю карту из файлов игры...").into()) }
             CAct::HeartAwake(m, i, on) => {
                 let state = if on { "EPlagueNodeState::Awakened" } else { "EPlagueNodeState::Dormant" };
                 self.edit(|s| heart_set(s, m, i, |p| set_str(p, "PlagueNodeState", state)), |_| String::new())

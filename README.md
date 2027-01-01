@@ -26,6 +26,7 @@ Folders:
 - `sod2tuner` - the program (egui window).
 - `sod2pak` - reads and writes the game's `.pak` and `.uasset` files.
 - `sod2save` - reads and writes save files.
+- `release` - texts of the download; [CHANGES.md](release/CHANGES.md) lists what is new.
 
 ## Experimental: "Base slots" page
 
@@ -48,4 +49,6 @@ If the tool helps you, you can buy me a coffee: [ko-fi.com/pfadfinder](https://k
 
 ## License
 
-GPL-3.0. See [LICENSE](LICENSE).
+PolyForm Noncommercial 1.0.0 with additional terms: free to use, change and share for noncommercial purposes; a version you share
+comes with its source code under the same license. The terms are in [LICENSE](LICENSE), explained in [NOTICE](NOTICE).
+Versions before 1.0.2 stay under GPL-3.0.

@@ -26,6 +26,10 @@ pub struct Site {
     /// corners of its box on the map
     pub corners: [P2; 4],
     pub pos: P2,
+    /// height of the lower side of its box
+    pub ground: f32,
+    /// turn around the vertical axis, degrees
+    pub yaw: f32,
     /// region it is in (index in WorldMap::regions)
     pub region: Option<usize>,
 }
@@ -198,14 +202,15 @@ fn bounds<'a>(t: impl Iterator<Item = &'a Tri>) -> [P2; 2] {
 }
 
 #[derive(Default, Clone, Copy)]
-struct BoxOf { pos: P2, half: P2, turn: f32 }
+struct BoxOf { pos: P2, half: P2, turn: f32, z: P2 }
 impl BoxOf {
     /// Rotation is stored pitch, yaw, roll: only the yaw turns the box on the map.
     fn take(&mut self, field: &str, v: f32) {
         match field {
             "Position.x" => self.pos[0] = v, "Position.y" => self.pos[1] = v,
             "Extent.x" => self.half[0] = v, "Extent.y" => self.half[1] = v,
-            "Rotation.y" => self.turn = v.to_radians(), _ => {}
+            "Rotation.y" => self.turn = v.to_radians(),
+            "Position.z" => self.z[0] = v, "Extent.z" => self.z[1] = v, _ => {}
         }
     }
     fn corners(&self) -> [P2; 4] {
@@ -240,7 +245,7 @@ fn places(d: &[u8]) -> Result<WorldMap, String> {
             }
         }
     }
-    for (s, b) in m.sites.iter_mut().zip(&site_box) { (s.pos, s.corners) = (b.pos, b.corners()); }
+    for (s, b) in m.sites.iter_mut().zip(&site_box) { (s.pos, s.corners, s.ground, s.yaw) = (b.pos, b.corners(), b.z[0] - b.z[1], b.turn.to_degrees()); }
     for (r, b) in m.regions.iter_mut().zip(&region_box) { r.pos = b.pos; }
     Ok(m)
 }

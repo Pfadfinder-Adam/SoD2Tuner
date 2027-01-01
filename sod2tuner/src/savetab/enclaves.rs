@@ -1,101 +1,226 @@
-//! Enclaves and their relations, ported from Community Editor.
+//! Other enclaves on the map and the table of relations between all enclaves.
+use super::tree::*;
 use super::*;
+use sod2save::prop::{wfstr, FStr};
+use sod2save::Save;
 
-/// EnclaveRelationships: Map<Int, {Entries: Map<Int, EEnclaveRelationship>}>. SoD2 stores no map types, so sod2save
-/// keeps it raw; this reads and writes exactly that shape (ASCII names only), else None.
-pub(super) type Rel = Vec<(i32, Vec<(i32, String)>)>;
-pub(super) struct RC<'a> { pub(super) b: &'a [u8], pub(super) p: usize }
-impl RC<'_> {
-    pub(super) fn take(&mut self, n: usize) -> Option<&[u8]> { let s = self.b.get(self.p..self.p + n)?; self.p += n; Some(s) }
-    pub(super) fn i32(&mut self) -> Option<i32> { Some(i32::from_le_bytes(self.take(4)?.try_into().ok()?)) }
-    pub(super) fn s(&mut self) -> Option<String> { let n = self.i32()?; if n <= 0 { return if n == 0 { Some(String::new()) } else { None } } let b = self.take(n as usize)?; let (z, t) = b.split_last()?; if *z != 0 || !t.is_ascii() { return None } Some(String::from_utf8(t.to_vec()).ok()?) }
-}
-pub(super) fn rel_parse(raw: &[u8]) -> Option<Rel> {
-    let mut c = RC { b: raw, p: 0 };
-    if c.i32()? != 0 { return None }
-    let n = c.i32()?; let mut out = vec![];
-    for _ in 0..n {
-        let k = c.i32()?;
-        if c.s()? != "Entries" || c.s()? != "MapProperty" { return None }
-        let size = c.i32()? as usize; if c.i32()? != 0 || c.take(1)? != [0] { return None }
-        let st = c.p;
-        if c.i32()? != 0 { return None }
-        let m = c.i32()?; let mut e = vec![];
-        for _ in 0..m { let a = c.i32()?; e.push((a, c.s()?)); }
-        if c.p - st != size || c.s()? != "None" { return None }
-        out.push((k, e));
-    }
-    (c.p == raw.len()).then_some(out)
-}
-pub(super) fn rel_write(r: &Rel) -> Vec<u8> {
-    let ws = |w: &mut Vec<u8>, s: &str| { w.extend(((s.len() + 1) as i32).to_le_bytes()); w.extend(s.as_bytes()); w.push(0); };
-    let mut w = vec![]; w.extend(0i32.to_le_bytes()); w.extend((r.len() as i32).to_le_bytes());
-    for (k, e) in r {
-        w.extend(k.to_le_bytes()); ws(&mut w, "Entries"); ws(&mut w, "MapProperty");
-        let mut d = vec![]; d.extend(0i32.to_le_bytes()); d.extend((e.len() as i32).to_le_bytes());
-        for (a, s) in e { d.extend(a.to_le_bytes()); ws(&mut d, s); }
-        w.extend((d.len() as i32).to_le_bytes()); w.extend(0i32.to_le_bytes()); w.push(0); w.extend(d); ws(&mut w, "None");
-    }
-    w
-}
-pub(super) const RELS: [&str; 7] = ["Allied", "Friendly", "Neutral", "Cold", "Upset", "Hostile", "Unaware"];
-pub(super) fn rel_ru(s: &str) -> String { t(match s { "Allied" => "Союзники", "Friendly" => "Друзья", "Neutral" => "Нейтральные", "Cold" => "Холодные", "Upset" => "Недовольные", "Hostile" => "Враги", "Unaware" => "Не знакомы", x => x }).to_string() }
-pub(super) fn rel_col(s: &str) -> egui::Color32 { match s { "Allied" | "Friendly" => C_GOOD, "Hostile" | "Upset" => C_BAD, "Cold" => C_WARN, _ => C_DIM } }
+const TABLE: &str = "EnclaveRelationships";
+const WORD_PREFIX: &str = "EEnclaveRelationship::";
+const NEUTRAL: &str = "Neutral";
 
-pub(super) struct Encl { pub(super) map: usize, pub(super) i: usize, pub(super) id: i32, pub(super) name: String, pub(super) kind: String, pub(super) people: usize, pub(super) rel: String }
-pub(super) fn ecoll(m: &[Prop]) -> &[Prop] { get(m, "EnclaveCollection").map(kids).unwrap_or(&[]) }
-pub(super) fn my_enclave_id(s: &sod2save::Save) -> i32 { enclave(s).map(|e| ival(e, "ID")).unwrap_or(1) }
-pub(super) fn enclaves(s: &sod2save::Save) -> Vec<Encl> {
-    let me = my_enclave_id(s);
-    let mut v = vec![];
-    for (mi, m) in map_saves(s).into_iter().enumerate() {
-        let ec = ecoll(m);
-        let rel = match get(ec, "EnclaveRelationships").map(|p| &p.val) { Some(Val::Raw(r)) => rel_parse(r).unwrap_or_default(), _ => vec![] };
-        let mine: HashMap<i32, String> = rel.iter().find(|x| x.0 == me).map(|x| x.1.iter().map(|(a, s)| (*a, s.rsplit("::").next().unwrap_or("").to_string())).collect()).unwrap_or_default();
-        for (i, e) in get(ec, "EnclaveSaves").map(items).unwrap_or(&[]).iter().enumerate() {
-            let Val::Props(p) = e else { continue };
-            let id = ival(p, "ID");
-            let kind = sval(p, "SchemaPath").rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("").to_string();
-            v.push(Encl { map: mi, i, id, name: text_of(p, "DisplayName"), kind, people: get(p, "SurvivorSaves").map(items).map(|x| x.len()).unwrap_or(0), rel: mine.get(&id).cloned().unwrap_or_else(|| "Neutral".into()) });
+pub(super) const RELS: [&str; 7] = ["Allied", "Friendly", NEUTRAL, "Cold", "Upset", "Hostile", "Unaware"];
+
+/// The table: enclave ID -> (other enclave ID, word) for every one it has an opinion about.
+type Relations = Vec<(i32, Vec<(i32, String)>)>;
+
+/// One enclave; `map` and `i` are its place in the save.
+pub(super) struct Encl {
+    pub(super) map: usize,
+    pub(super) i: usize,
+    pub(super) id: i32,
+    pub(super) name: String,
+    pub(super) kind: String,
+    pub(super) people: usize,
+    /// what we are to it, a word of `RELS`
+    pub(super) rel: String,
+}
+
+pub(super) fn rel_ru(rel: &str) -> String {
+    t(match rel {
+        "Allied" => "Союзники",
+        "Friendly" => "Друзья",
+        NEUTRAL => "Нейтральные",
+        "Cold" => "Холодные",
+        "Upset" => "Недовольные",
+        "Hostile" => "Враги",
+        "Unaware" => "Не знакомы",
+        other => other,
+    })
+    .to_string()
+}
+
+pub(super) fn rel_col(rel: &str) -> egui::Color32 {
+    match rel {
+        "Allied" | "Friendly" => C_GOOD,
+        "Hostile" | "Upset" => C_BAD,
+        "Cold" => C_WARN,
+        _ => C_DIM,
+    }
+}
+
+// ---- the raw table
+
+/// A text with its length and its 0, plain ASCII.
+fn read_text<'a>(b: &mut Bytes<'a>) -> Option<&'a str> {
+    let n = usize::try_from(b.int()?).ok()?;
+    let (zero, text) = b.take(n)?.split_last()?;
+    if *zero != 0 || !text.is_ascii() || text.contains(&0) {
+        return None;
+    }
+    std::str::from_utf8(text).ok()
+}
+
+fn read_opinions(mut b: Bytes) -> Option<Vec<(i32, String)>> {
+    let count = b.int().filter(|x| *x == 0).and_then(|_| b.int()).filter(|n| *n >= 0)?;
+    let one = |_| Some((b.int()?, read_text(&mut b)?.strip_prefix(WORD_PREFIX)?.to_string()));
+    let all = (0..count).map(one).collect::<Option<Vec<_>>>()?;
+    b.is_empty().then_some(all)
+}
+
+fn read_row(b: &mut Bytes) -> Option<(i32, Vec<(i32, String)>)> {
+    let id = b.int()?;
+    if read_text(b)? != "Entries" || read_text(b)? != "MapProperty" {
+        return None;
+    }
+    let size = usize::try_from(b.int()?).ok()?;
+    if b.int()? != 0 || b.byte()? != 0 {
+        return None;
+    }
+    let all = read_opinions(Bytes(b.take(size)?))?;
+    (read_text(b)? == "None").then_some((id, all))
+}
+
+/// None when the bytes have any other shape than the known one.
+pub(super) fn rel_parse(raw: &[u8]) -> Option<Relations> {
+    let mut b = Bytes(raw);
+    let count = b.int().filter(|x| *x == 0).and_then(|_| b.int()).filter(|n| *n >= 0)?;
+    let rows = (0..count).map(|_| read_row(&mut b)).collect::<Option<Relations>>()?;
+    b.is_empty().then_some(rows)
+}
+
+fn write_text(out: &mut Vec<u8>, s: &str) {
+    wfstr(out, &FStr::new(s));
+}
+
+fn write_opinions(all: &[(i32, String)]) -> Vec<u8> {
+    let mut out = vec![];
+    out.extend(0i32.to_le_bytes());
+    out.extend((all.len() as i32).to_le_bytes());
+    for (id, rel) in all {
+        out.extend(id.to_le_bytes());
+        write_text(&mut out, &format!("{WORD_PREFIX}{rel}"));
+    }
+    out
+}
+
+pub(super) fn rel_write(rows: &Relations) -> Vec<u8> {
+    let mut out = vec![];
+    out.extend(0i32.to_le_bytes());
+    out.extend((rows.len() as i32).to_le_bytes());
+    for (id, all) in rows {
+        let data = write_opinions(all);
+        out.extend(id.to_le_bytes());
+        write_text(&mut out, "Entries");
+        write_text(&mut out, "MapProperty");
+        out.extend((data.len() as i32).to_le_bytes());
+        out.extend([0; 5]); // i32 0 and u8 0
+        out.extend(data);
+        write_text(&mut out, "None");
+    }
+    out
+}
+
+// ---- reading the save
+
+pub(super) fn ecoll(map: &[Prop]) -> &[Prop] {
+    part(map, "EnclaveCollection")
+}
+
+fn our_id(s: &Save) -> i32 {
+    enclave(s).and_then(|e| int_field(e, "ID")).unwrap_or(1)
+}
+
+fn our_word(rows: &Relations, ours: i32, other: i32) -> Option<&String> {
+    let (_, all) = rows.iter().find(|r| r.0 == ours)?;
+    all.iter().find(|x| x.0 == other).map(|x| &x.1)
+}
+
+/// "/Game/Enclaves/Trader_Food.Trader_Food_C" -> "Trader_Food"
+fn kind_of(schema: &str) -> String {
+    let file = schema.rsplit('/').next().unwrap_or("");
+    file.split('.').next().unwrap_or("").to_string()
+}
+
+pub(super) fn enclaves(s: &Save) -> Vec<Encl> {
+    let ours = our_id(s);
+    let mut out = vec![];
+    for (map, m) in map_saves(s).into_iter().enumerate() {
+        let rows = rel_parse(raw_of(ecoll(m), TABLE)).unwrap_or_default();
+        for (i, v) in entries(ecoll(m), "EnclaveSaves").iter().enumerate() {
+            let e = fields(v);
+            let id = ival(e, "ID");
+            let rel = our_word(&rows, ours, id).map_or(NEUTRAL, String::as_str).to_string();
+            let people = entries(e, "SurvivorSaves").len();
+            out.push(Encl {
+                map,
+                i,
+                id,
+                name: text_of(e, "DisplayName"),
+                kind: kind_of(&sval(e, "SchemaPath")),
+                people,
+                rel,
+            });
         }
     }
-    v
+    out
 }
-/// set our community's relation to the enclave `id` (None = to every enclave of that map)
-pub(super) fn set_rel(s: &mut sod2save::Save, map: usize, id: Option<i32>, r: &str) -> Result<usize, String> {
-    let me = my_enclave_id(s);
-    let mut ms = map_saves_mut(s);
-    let m = ms.get_mut(map).ok_or("map")?;
-    let ec = get_mut(m, "EnclaveCollection").and_then(kids_mut).ok_or("no EnclaveCollection")?;
-    let ids: Vec<i32> = match id { Some(i) => vec![i], None => get(ec, "EnclaveSaves").map(items).unwrap_or(&[]).iter().filter_map(|e| if let Val::Props(p) = e { Some(ival(p, "ID")) } else { None }).collect() };
-    let p = get_mut(ec, "EnclaveRelationships").ok_or(t("В сейве нет таблицы отношений."))?;
-    let Val::Raw(raw) = &p.val else { return Err(t("Таблица отношений в неизвестном формате.").into()) };
-    let mut rel = rel_parse(raw).ok_or(t("Таблица отношений в неизвестном формате."))?;
-    if !rel.iter().any(|x| x.0 == me) { rel.push((me, vec![])); }
-    let e = &mut rel.iter_mut().find(|x| x.0 == me).unwrap().1;
-    let val = format!("EEnclaveRelationship::{r}");
-    for i in &ids { match e.iter_mut().find(|x| x.0 == *i) { Some(x) => x.1 = val.clone(), None => e.push((*i, val.clone())) } }
-    let w = rel_write(&rel);
-    if rel_parse(&w).as_ref() != Some(&rel) { return Err("relations write check".into()) }
-    p.val = Val::Raw(w);
-    Ok(ids.len())
+
+// ---- changing
+
+fn read_table(coll: &[Prop]) -> Result<Relations, String> {
+    let table = get(coll, TABLE).ok_or_else(|| t("В сейве нет таблицы отношений.").to_string())?;
+    let rows = if let Val::Raw(r) = &table.val { rel_parse(r) } else { None };
+    rows.ok_or_else(|| t("Таблица отношений в неизвестном формате.").to_string())
 }
-/// removes an enclave from the table of relations
-fn forget_relations(ec: &mut [Prop], id: i32) {
-    let Some(p) = get_mut(ec, "EnclaveRelationships") else { return };
-    let Val::Raw(raw) = &p.val else { return };
-    let Some(mut rel) = rel_parse(raw) else { return };
-    rel.retain(|x| x.0 != id);
-    for x in &mut rel { x.1.retain(|y| y.0 != id) }
-    p.val = Val::Raw(rel_write(&rel));
+
+/// The bytes of the table, read back before anybody stores them.
+fn table_bytes(rows: &Relations) -> Result<Val, String> {
+    let raw = rel_write(rows);
+    if rel_parse(&raw).as_ref() != Some(rows) {
+        return Err("the new table of relations does not read back".into());
+    }
+    Ok(Val::Raw(raw))
 }
-pub(super) fn delete_enclave(s: &mut sod2save::Save, map: usize, i: usize) -> Result<(), String> {
-    let mut ms = map_saves_mut(s);
-    let ec = ms.get_mut(map).and_then(|m| get_mut(m, "EnclaveCollection")).and_then(kids_mut).ok_or("no EnclaveCollection")?;
-    let v = get_mut(ec, "EnclaveSaves").and_then(items_mut).ok_or("no EnclaveSaves")?;
-    if i >= v.len() { return Err("index".into()) }
-    let id = if let Val::Props(p) = &v[i] { ival(p, "ID") } else { -1 };
-    v.remove(i);
-    forget_relations(ec, id);
+
+/// Our relation to one enclave of the map, or to all of them. Gives the number of enclaves.
+pub(super) fn set_rel(s: &mut Save, map: usize, id: Option<i32>, rel: &str) -> Result<usize, String> {
+    if !RELS.contains(&rel) {
+        return Err(format!("unknown relation {rel}"));
+    }
+    let ours = our_id(s);
+    let coll = map_part_mut(s, map, "EnclaveCollection")?;
+    let all = entries(coll, "EnclaveSaves").iter().filter_map(|e| int_field(fields(e), "ID"));
+    let wanted: Vec<i32> = all.filter(|x| id.is_none_or(|id| id == *x)).collect();
+    if let Some(id) = id.filter(|_| wanted.is_empty()) {
+        return Err(format!("no enclave {id} on map {map}"));
+    }
+    let mut rows = read_table(coll)?;
+    let at = rows.iter().position(|r| r.0 == ours).unwrap_or(rows.len());
+    if at == rows.len() {
+        rows.push((ours, vec![]));
+    }
+    let row = &mut rows[at].1;
+    for other in &wanted {
+        match row.iter_mut().find(|x| x.0 == *other) {
+            Some(x) => x.1 = rel.to_string(),
+            None => row.push((*other, rel.to_string())),
+        }
+    }
+    set_val(coll, TABLE, table_bytes(&rows)?);
+    Ok(wanted.len())
+}
+
+/// The enclave goes with its people, its row and what the others think of it.
+pub(super) fn delete_enclave(s: &mut Save, map: usize, i: usize) -> Result<(), String> {
+    let coll = map_part_mut(s, map, "EnclaveCollection")?;
+    let entry = entries(coll, "EnclaveSaves").get(i).ok_or_else(|| format!("no enclave number {i} on map {map}"))?;
+    let id = int_field(fields(entry), "ID");
+    if let Some(id) = id.filter(|_| get(coll, TABLE).is_some()) {
+        let mut rows = read_table(coll)?;
+        rows.retain(|r| r.0 != id);
+        rows.iter_mut().for_each(|r| r.1.retain(|x| x.0 != id));
+        set_val(coll, TABLE, table_bytes(&rows)?);
+    }
+    take_entry(coll, "EnclaveSaves", i);
     Ok(())
 }

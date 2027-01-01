@@ -42,8 +42,10 @@ pub enum Val {
 pub struct Cur<'a> { pub b: &'a [u8], pub p: usize }
 
 impl<'a> Cur<'a> {
+    /// room for `n` elements: a damaged count must not take all the memory
+    fn room(&self, n: usize) -> usize { n.min(self.b.len() - self.p) }
     fn take(&mut self, n: usize) -> R<&'a [u8]> {
-        let s = self.b.get(self.p..self.p + n).ok_or_else(|| format!("eof at {} need {n}", self.p))?;
+        let s = self.b.get(self.p..self.p.saturating_add(n)).ok_or_else(|| format!("eof at {} need {n}", self.p))?;
         self.p += n;
         Ok(s)
     }
@@ -61,11 +63,13 @@ impl<'a> Cur<'a> {
             let s = std::str::from_utf8(&b[..b.len() - 1]).map_err(|_| format!("bad ascii at {}", self.p))?;
             Ok(FStr { s: s.into(), wide: false, zero_len: false })
         } else {
-            let n = (-n) as usize;
+            let n = n.unsigned_abs() as usize;
             if n > 1 << 20 { return Err(format!("bad wide len at {}", self.p - 4)); }
             let b = self.take(n * 2)?;
             let w: Vec<u16> = b.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            Ok(FStr { s: String::from_utf16_lossy(&w[..n - 1]), wide: true, zero_len: false })
+            if w[n - 1] != 0 { return Err(format!("wide string not null-terminated at {}", self.p)); }
+            let s = String::from_utf16(&w[..n - 1]).map_err(|_| format!("bad wide string at {}", self.p))?;
+            Ok(FStr { s, wide: true, zero_len: false })
         }
     }
     fn guid_opt(&mut self) -> R<Option<[u8; 16]>> {
@@ -142,7 +146,7 @@ fn exact_val(ty: &str, head: &Head, c: &mut Cur) -> R<Val> {
 fn set_val(c: &mut Cur) -> R<Val> {
     if c.u32()? != 0 { return Err("set removed".into()); }
     let n = c.u32()? as usize;
-    let mut items = Vec::with_capacity(n);
+    let mut items = Vec::with_capacity(c.room(n));
     for _ in 0..n { items.push(Val::Str(c.fstr()?)); }
     if c.p != c.b.len() { return Err("set elems".into()); }
     Ok(Val::Arr { tag: None, items })
@@ -153,7 +157,7 @@ fn struct_array(c: &mut Cur) -> R<Val> {
     let name = c.fstr()?; let t = c.fstr()?; let sz = c.i32()?; let idx = c.i32()?;
     let sname = c.fstr()?; let sguid = c.g16()?; let guid = c.guid_opt()?;
     let start = c.p;
-    let mut items = Vec::with_capacity(n);
+    let mut items = Vec::with_capacity(c.room(n));
     if is_native(&sname.s) {
         if n > 0 && sz as usize % n != 0 { return Err("native size".into()); }
         let each = if n > 0 { sz as usize / n } else { 0 };
@@ -168,7 +172,7 @@ fn struct_array(c: &mut Cur) -> R<Val> {
 fn plain_array(inner: &str, c: &mut Cur) -> R<Val> {
     let n = c.u32()? as usize;
     let byte_arr = inner == "ByteProperty" && c.b.len() == 4 + n;
-    let mut items = Vec::with_capacity(n);
+    let mut items = Vec::with_capacity(c.room(n));
     for _ in 0..n { items.push(if byte_arr { Val::U8(c.u8()?) } else { elem(inner, c)? }); }
     Ok(Val::Arr { tag: None, items })
 }
@@ -177,7 +181,7 @@ fn map_val(key: &str, val: &str, c: &mut Cur) -> R<Val> {
     let removed = c.u32()?;
     if removed != 0 { return Err("map removed".into()); }
     let n = c.u32()? as usize;
-    let mut entries = Vec::with_capacity(n);
+    let mut entries = Vec::with_capacity(c.room(n));
     for _ in 0..n {
         let k = map_elem(key, c)?;
         entries.push((k, map_elem(val, c)?));

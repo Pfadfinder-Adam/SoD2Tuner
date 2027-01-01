@@ -125,6 +125,19 @@ fn danger(save: &sod2save::Save, i: usize, m: &[Prop], w: &WorldMap) -> Vec<Obj>
     v
 }
 
+/// a heart stands this much above the ground of its place (approximate)
+const HEART_LIFT: f32 = 100.0;
+/// Places of the game files where a new heart may stand: no base, no outpost, no enclave, nobody's home.
+pub(super) fn heart_spots(save: &sod2save::Save, i: usize, w: &WorldMap) -> Vec<HeartSpot> {
+    let Some(m) = map_saves(save).get(i).copied() else { return vec![] };
+    let mut taken: std::collections::HashSet<String> = structs(m, "EnclaveCollection", "EnclaveSaves").map(|e| guid(e, "BaseGuid")).collect();
+    taken.extend(enclave(save).map(|e| guid(e, "BaseGuid")));
+    taken.extend(structs(m, "SiteCollection", "MapSiteSaves").filter(|p| !matches!(sval(p, "OutpostId").as_str(), "" | "None")).map(|p| guid(p, "Guid")));
+    let taken: Vec<usize> = taken.iter().filter_map(|g| w.site(g)).collect();
+    let free = w.sites.iter().enumerate().filter(|(n, s)| s.kind != "HomeSite" && !taken.contains(n));
+    free.map(|(_, s)| HeartSpot { at: [s.pos[0], s.pos[1], s.ground + HEART_LIFT], turn: [0.0, s.yaw, 0.0] }).collect()
+}
+
 /// the place whose box the point is in
 fn nearest(w: &WorldMap, p: P2) -> Option<usize> { w.sites.iter().position(|s| inside(&s.corners, p)) }
 pub(super) fn inside(c: &[P2; 4], p: P2) -> bool {
