@@ -30,10 +30,7 @@ pub(super) fn plague(b: &[u8]) -> String {
     let c = sod2save::Save::read(b).unwrap();
     let (hs, dead) = hearts(&c);
     let mut o = String::new();
-    for h in &hs {
-        let site = HEART_SITES.lines().find(|l| l.split(' ').nth(1) == Some(h.guid.as_str()));
-        o += &format!("HEART {} {:?} hp {} awake {} site {site:?}\n", h.guid, h.loc, h.health, h.awake);
-    }
+    for h in &hs { o += &format!("HEART {} {:?} hp {} awake {}\n", h.guid, h.loc, h.health, h.awake); }
     for m in map_saves(&c) { for x in nodes(m, "PlagueNodes") { o += &live_heart(x); } }
     for m in map_saves(&c) { for x in nodes(m, "DeadPlagueNodeSaves") { o += &dead_heart(x); } }
     o + &format!("HEART live {} dead {dead} inf {}\n", hs.len(), infestations(&c).len()) + &heart_ops(c)
@@ -48,20 +45,14 @@ fn live_heart(x: &Val) -> String {
     format!("HEART rot {:?}\n", vec3(raw_of(p, "Rotation")))
 }
 
-/// height of a dead heart over its site
+/// where a dead heart stood
 fn dead_heart(x: &Val) -> String {
     let Val::Props(p) = x else { return String::new() };
-    let t = vec3(raw_of(get(p, "NodeTransform").map(kids).unwrap_or(&[]), "Translation"));
-    let here = |l: &&str| {
-        let w: Vec<f32> = l.split(' ').skip(2).filter_map(|x| x.parse().ok()).collect();
-        w.len() == 6 && (w[0] - t[0]).abs() < 5.0 && (w[1] - t[1]).abs() < 5.0
-    };
-    let height = |l: &str| t[2] - l.split(' ').nth(4).unwrap().parse::<f32>().unwrap();
-    format!("DEADHEART dz {:?}\n", HEART_SITES.lines().filter(here).map(height).collect::<Vec<_>>())
+    format!("DEADHEART {:?}\n", vec3(raw_of(get(p, "NodeTransform").map(kids).unwrap_or(&[]), "Translation")))
 }
 
 fn heart_ops(mut c: sod2save::Save) -> String {
-    let spawned = spawn_heart(&mut c, 0, 7);
+    let spawned = spawn_heart(&mut c, 0, &[], 7);
     let toggled = heart_set(&mut c, 0, 0, |p| set_str(p, "PlagueNodeState", "EPlagueNodeState::Dormant"));
     let cleared = if infestations(&c).is_empty() { Ok(()) } else { delete_infestation(&mut c, 0, 0) };
     let r = sod2save::Save::read(&c.write());

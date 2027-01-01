@@ -1,182 +1,316 @@
-//! Survivor operations ported from Community Editor: delete, clone, export/import, revive, return, traits.
+//! Survivors as a whole: delete, clone, files, and the people who died or left.
+use super::tree::*;
 use super::*;
+use sod2save::prop::Head;
+use sod2save::Save;
+use std::collections::HashSet;
 
-pub(super) const SURV_MAGIC: &[u8] = b"SOD2SURV1\n";
+const SURVIVOR_MAGIC: &[u8] = b"SOD2SURV1\n";
+const NEXT_ID: &str = "NextAvailableSurvivorID";
+const DEAD: usize = 0;
+/// lists of the enclave with people who are gone, in the order of `gone_list`
+const GONE: [&str; 2] = ["DeadSurvivors", "DepartedSurvivors"];
 
-pub(super) fn enclave_mut(s: &mut sod2save::Save) -> Option<&mut Vec<Prop>> { get_mut(&mut s.props, "CommunitySave").and_then(kids_mut).and_then(|k| get_mut(k, "Enclave")).and_then(kids_mut) }
-pub(super) fn enclave(s: &sod2save::Save) -> Option<&[Prop]> { get(&s.props, "CommunitySave").map(kids).and_then(|k| get(k, "Enclave")).map(kids) }
+type GameData = Arc<Mutex<Option<Result<Db, String>>>>;
 
-/// item indexes a survivor holds: equipment and inventory slots
+pub(super) enum SAct {
+    Delete(usize),
+    Clone(usize),
+    Export(usize),
+    Import(PathBuf),
+    /// list (see `gone_list`), entry of it
+    Back(usize, usize),
+    TraitsOut(usize),
+    TraitsIn(usize, PathBuf),
+}
+
+// ---- fields of a survivor
+
+pub(super) fn enclave(s: &Save) -> Option<&[Prop]> {
+    get(community(s), "Enclave").map(kids)
+}
+
+fn enclave_mut(s: &mut Save) -> Result<&mut Vec<Prop>, String> {
+    community_mut(s).and_then(|c| part_mut(c, "Enclave")).ok_or_else(|| "the save has no community".into())
+}
+
+pub(super) fn set_bool(ps: &mut [Prop], name: &str, on: bool) {
+    if let Some(p) = get_mut(ps, name) {
+        p.head = Head::Bool(on as u8);
+    }
+}
+
+fn person(s: &Save, i: usize) -> Result<&[Prop], String> {
+    let found = survivors(s).and_then(|p| items(p).get(i)).map(fields).filter(|p| !p.is_empty());
+    found.ok_or_else(|| format!("no survivor {i}"))
+}
+
+fn full_name(ps: &[Prop]) -> String {
+    format!("{} {}", text_of(ps, "FirstName"), text_of(ps, "LastName")).trim().to_string()
+}
+
+fn equipment(ps: &[Prop]) -> impl Iterator<Item = &[Prop]> {
+    part(ps, "Equipment").iter().map(kids)
+}
+
+fn bag(ps: &[Prop]) -> &[Val] {
+    entries(part(ps, "Inventory"), "Slots")
+}
+
+/// Library indexes of everything the survivor holds: equipment first, then the bag.
 pub(super) fn surv_refs(ps: &[Prop]) -> Vec<i32> {
-    let mut v = vec![];
-    for e in get(ps, "Equipment").map(kids).unwrap_or(&[]) { if let Val::Props(x) = &e.val { v.push(ival(x, "Index")); } }
-    for s in get(ps, "Inventory").map(kids).and_then(|k| get(k, "Slots")).map(items).unwrap_or(&[]) { if let Val::Props(x) = s { v.push(ival(x, "Index")); } }
-    v.into_iter().filter(|i| *i >= 0).collect()
-}
-pub(super) fn surv_remap(ps: &mut [Prop], m: &HashMap<i32, i32>) {
-    let fix = |x: &mut Vec<Prop>| if let Some(p) = get_mut(x, "Index") { if let Val::I32(i) = p.val { if i >= 0 { p.val = Val::I32(*m.get(&i).unwrap_or(&-1)); } } };
-    if let Some(eq) = get_mut(ps, "Equipment").and_then(kids_mut) { for e in eq.iter_mut() { if let Val::Props(x) = &mut e.val { fix(x); } } }
-    if let Some(sl) = get_mut(ps, "Inventory").and_then(kids_mut).and_then(|k| get_mut(k, "Slots")).and_then(items_mut) { for s in sl.iter_mut() { if let Val::Props(x) = s { fix(x); } } }
+    equipment(ps).chain(bag(ps).iter().map(fields)).filter_map(link).collect()
 }
 
-pub(super) fn wstr(w: &mut Vec<u8>, s: &str) { w.extend((s.len() as u32).to_le_bytes()); w.extend(s.as_bytes()); }
-pub(super) fn wblob(w: &mut Vec<u8>, ps: &[Prop]) { let mut b = vec![]; sod2save::prop::write_props(&mut b, ps); w.extend((b.len() as u32).to_le_bytes()); w.extend(b); }
-pub(super) struct Rd<'a> { pub(super) b: &'a [u8], pub(super) p: usize }
-impl Rd<'_> {
-    pub(super) fn u32(&mut self) -> Result<u32, String> { let s = self.b.get(self.p..self.p + 4).ok_or("file too short")?; self.p += 4; Ok(u32::from_le_bytes(s.try_into().unwrap())) }
-    pub(super) fn bytes(&mut self) -> Result<&[u8], String> { let n = self.u32()? as usize; let s = self.b.get(self.p..self.p + n).ok_or("file too short")?; self.p += n; Ok(s) }
-    pub(super) fn str(&mut self) -> Result<String, String> { Ok(String::from_utf8_lossy(self.bytes()?).into_owned()) }
-    pub(super) fn props(&mut self) -> Result<Vec<Prop>, String> { let b = self.bytes()?.to_vec(); let mut c = sod2save::prop::Cur { b: &b, p: 0 }; c.props() }
+// ---- files
+
+pub(super) fn export_survivor(s: &Save, i: usize) -> Result<Vec<u8>, String> {
+    let ps = person(s, i)?;
+    let lib = library(s).ok_or("the save has no item library")?;
+    let mut out = SURVIVOR_MAGIC.to_vec();
+    out.extend(pack_items(lib, &surv_refs(ps)));
+    write_blob(&mut out, ps);
+    Ok(out)
 }
 
-/// survivor + every item it holds (with the ammo inside guns), as a file that any save can take
-pub(super) fn export_survivor(s: &sod2save::Save, i: usize) -> Result<Vec<u8>, String> {
-    let Some(Val::Props(ps)) = survivors(s).map(items).and_then(|v| v.get(i)) else { return Err("no survivor".into()) };
-    let lib = library(s).ok_or("no library")?;
-    let mut w = SURV_MAGIC.to_vec();
-    export_items(lib, surv_refs(ps), &mut w)?;
-    wblob(&mut w, ps);
-    Ok(w)
-}
-
-/// items with these library indexes (and the ammo inside guns): count, then entries (index, category, class, mod classes, instance)
-pub(super) fn export_items(lib: &[Prop], mut todo: Vec<i32>, w: &mut Vec<u8>) -> Result<(), String> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut body = vec![];
-    let mut n = 0u32;
-    while let Some(gi) = todo.pop() {
-        if !seen.insert(gi) { continue; }
-        let (cat, k) = resolve(lib, gi as usize).ok_or("bad item index")?;
-        let Some(Val::Props(inst)) = get(lib, &format!("{cat}ItemInstances")).map(items).and_then(|a| a.get(k)) else { return Err("missing item".into()) };
-        let class = match get(lib, &format!("{cat}ItemClasses")).map(items).and_then(|a| a.get(ival(inst, "ClassIndex") as usize)) { Some(Val::Str(x)) => x.s.clone(), _ => String::new() };
-        let mods: Vec<String> = get(inst, "ModClassIndices").map(items).unwrap_or(&[]).iter().filter_map(|m| if let Val::I32(mi) = m { get(lib, "RangedWeaponModItemClasses").map(items).and_then(|a| a.get(*mi as usize)).and_then(|v| if let Val::Str(x) = v { Some(x.s.clone()) } else { None }) } else { None }).collect();
-        if let Some(a) = get(inst, "AmmoItemInstance").map(kids) { let ai = ival(a, "Index"); if ai >= 0 { todo.push(ai); } }
-        body.extend(gi.to_le_bytes()); wstr(&mut body, &cat); wstr(&mut body, &class);
-        body.extend((mods.len() as u32).to_le_bytes()); for m in &mods { wstr(&mut body, m); }
-        wblob(&mut body, inst);
-        n += 1;
+/// Gives every slot of the survivor a new index.
+fn relink(ps: &mut [Prop], mut to: impl FnMut(i32) -> Result<i32, String>) -> Result<(), String> {
+    let mut change = |slot: &mut Vec<Prop>| -> Result<(), String> {
+        if let Some(old) = int_field(slot, "Index") {
+            set_val(slot, "Index", Val::I32(to(old)?));
+        }
+        Ok(())
+    };
+    for p in part_mut(ps, "Equipment").into_iter().flatten() {
+        kids_mut(p).map_or(Ok(()), &mut change)?;
     }
-    w.extend(n.to_le_bytes()); w.extend(body);
+    let bag = part_mut(ps, "Inventory").and_then(|b| entries_mut(b, "Slots"));
+    for v in bag.into_iter().flatten() {
+        fields_mut(v).map_or(Ok(()), &mut change)?;
+    }
     Ok(())
 }
 
-pub(super) fn class_index(lib: &mut [Prop], list: &str, class: &str) -> Result<i32, String> {
-    let a = get_mut(lib, list).and_then(items_mut).ok_or_else(|| format!("no {list}"))?;
-    Ok(match a.iter().position(|v| matches!(v, Val::Str(x) if x.s.eq_ignore_ascii_case(class))) { Some(i) => i as i32, None => { a.push(Val::Str(sod2save::prop::FStr::new(class))); a.len() as i32 - 1 } })
-}
-
-/// add an exported survivor to the save: new items in the library, new survivor ID from the account file
-pub(super) fn import_survivor(s: &mut sod2save::Save, data: &[u8], id: i32) -> Result<String, String> {
-    if !data.starts_with(SURV_MAGIC) { return Err(t("Это не файл выжившего тюнера.").into()); }
-    let mut r = Rd { b: data, p: SURV_MAGIC.len() };
-    let lib = library_mut(s).ok_or("no library")?;
-    let map = import_items(lib, &mut r)?;
-    let mut ps = r.props()?;
-    surv_remap(&mut ps, &map);
-    if let Some(p) = get_mut(&mut ps, "ID") { p.val = Val::I32(id) }
-    let name = format!("{} {}", text_of(&ps, "FirstName"), text_of(&ps, "LastName"));
-    survivors_mut(s).and_then(items_mut).ok_or("no survivor list")?.push(Val::Props(ps));
-    Ok(name)
-}
-
-/// next free survivor ID: the account file (SaveUser.sav) keeps it, as the game does; else max ID in this save + 1
-pub(super) fn take_id(user: Option<&mut sod2save::Save>, s: &sod2save::Save) -> i32 {
-    if let Some(p) = user.and_then(|u| get_mut(&mut u.props, "NextAvailableSurvivorID")) { if let Val::I32(i) = p.val { p.val = Val::I32(i + 1); return i; } }
-    survivors(s).map(items).unwrap_or(&[]).iter().filter_map(|v| if let Val::Props(p) = v { Some(ival(p, "ID")) } else { None }).max().unwrap_or(0) + 1
-}
-
-pub(super) fn set_bool(ps: &mut [Prop], k: &str, b: bool) { if let Some(p) = get_mut(ps, k) { p.head = sod2save::prop::Head::Bool(b as u8); } }
-
-/// dead (list 0) or departed (list 1) survivors: (entry index, name)
-pub(super) fn gone_list(s: &sod2save::Save, list: usize) -> Vec<(usize, String)> {
-    let key = ["DeadSurvivors", "DepartedSurvivors"][list];
-    enclave(s).and_then(|e| get(e, key)).map(items).unwrap_or(&[]).iter().enumerate().filter_map(|(i, v)| {
-        let Val::Props(w) = v else { return None };
-        let inner = w.iter().find_map(|p| if let Val::Props(x) = &p.val { get(x, "FirstName").is_some().then_some(x) } else { None })?;
-        Some((i, format!("{} {}", text_of(inner, "FirstName"), text_of(inner, "LastName"))))
-    }).collect()
-}
-
-/// back to the community. Dead: as Community Editor does it (full health, no sickness, dead body items in the bag)
-pub(super) fn bring_back(s: &mut sod2save::Save, list: usize, i: usize) -> Result<(), String> {
-    let key = ["DeadSurvivors", "DepartedSurvivors"][list];
-    let en = enclave_mut(s).ok_or("no enclave")?;
-    let arr = get_mut(en, key).and_then(items_mut).ok_or("no list")?;
-    if i >= arr.len() { return Err("bad index".into()); }
-    let Val::Props(w) = arr.remove(i) else { return Err("bad entry".into()) };
-    let body_slots: Vec<Val> = get(&w, "DeadBodyInventory").map(kids).and_then(|k| get(k, "Slots")).map(items).unwrap_or(&[]).to_vec();
-    let mut ps = w.into_iter().find_map(|p| if let Val::Props(x) = p.val { get(&x, "FirstName").is_some().then_some(x) } else { None }).ok_or("unknown entry layout")?;
-    if list == 0 {
-        set_bool(&mut ps, "bIsDead", false);
-        for (k, v) in [("CurrentHealth", 100.0), ("CurrentStamina", 100.0), ("FatigueCounter", 0.0), ("SicknessCounter", 0.0), ("TraumaCounter", 0.0)] { if let Some(p) = get_mut(&mut ps, k) { p.val = Val::F32(v) } }
-        if let Some(t) = get_mut(&mut ps, "Traits").and_then(items_mut) { t.retain(|v| !matches!(v, Val::Props(x) if ["Sickness", "BloodPlague"].contains(&sval(x, "TraitResourceID").as_str()))); }
-        if let Some(sl) = get_mut(&mut ps, "Inventory").and_then(kids_mut).and_then(|k| get_mut(k, "Slots")).and_then(items_mut) { sl.extend(body_slots); }
-    } else {
-        set_bool(&mut ps, "bIsDeparted", false);
+/// The survivor of a file joins the community with this ID. Gives the name.
+pub(super) fn import_survivor(s: &mut Save, data: &[u8], id: i32) -> Result<String, String> {
+    let mut b = file_body(data, SURVIVOR_MAGIC, "Это не файл выжившего тюнера.")?;
+    let (all, mut ps) = (read_items(&mut b)?, read_blob(&mut b)?);
+    if !b.is_empty() || int_field(&ps, "ID").is_none() {
+        return Err("the file is damaged".into());
     }
-    get_mut(en, "SurvivorSaves").and_then(items_mut).ok_or("no survivor list")?.push(Val::Props(ps));
-    Ok(())
+    attempt(s, |s| {
+        let moved = append_items(library_mut(s).ok_or("the save has no item library")?, all)?;
+        relink(&mut ps, |old| Ok(moved.of_survivor(old)))?;
+        set_val(&mut ps, "ID", Val::I32(id));
+        let name = full_name(&ps);
+        survivors_mut(s).and_then(items_mut).ok_or("the save has no survivors")?.push(Val::Props(ps));
+        Ok(name)
+    })
 }
 
-pub(super) fn surv_dir() -> PathBuf { crate::exe_dir().join("survivors") }
+pub(super) fn surv_dir() -> PathBuf {
+    crate::exe_dir().join("survivors")
+}
+
 pub(super) fn surv_files(ext: &str) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = fs::read_dir(surv_dir()).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == ext).unwrap_or(false)).collect()).unwrap_or_default();
-    v.sort(); v
+    files_with(&surv_dir(), ext)
 }
-pub(super) fn safe_name(s: &str) -> String { s.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().to_string() }
 
-pub(super) enum SAct { Delete(usize), Clone(usize), Export(usize), Import(PathBuf), Back(usize, usize), TraitsOut(usize), TraitsIn(usize, PathBuf) }
+/// A name that every file system takes.
+pub(super) fn safe_name(s: &str) -> String {
+    let plain = |c: char| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' };
+    s.trim().chars().map(plain).collect::<String>().trim().to_string()
+}
+
+fn write_file(name: &str, data: &[u8]) -> Result<PathBuf, String> {
+    let dir = surv_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    fs::write(&path, data).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+// ---- people who are gone
+
+/// The survivor inside an entry: the struct field that has a first name.
+fn is_survivor(p: &Prop) -> bool {
+    get(kids(p), "FirstName").is_some()
+}
+
+/// (place in the list, name); list 0 = the dead, 1 = those who left.
+pub(super) fn gone_list(s: &Save, list: usize) -> Vec<(usize, String)> {
+    let Some(name) = GONE.get(list) else { return vec![] };
+    let all = entries(enclave(s).unwrap_or(&[]), name).iter().enumerate();
+    all.filter_map(|(i, v)| Some((i, full_name(kids(fields(v).iter().find(|p| is_survivor(p))?))))).collect()
+}
+
+fn heal(ps: &mut [Prop]) {
+    set_bool(ps, "bIsDead", false);
+    for (name, v) in [
+        ("CurrentHealth", 100.0),
+        ("CurrentStamina", 100.0),
+        ("FatigueCounter", 0.0),
+        ("SicknessCounter", 0.0),
+        ("TraumaCounter", 0.0),
+    ] {
+        set_val(ps, name, Val::F32(v));
+    }
+    if let Some(traits) = entries_mut(ps, "Traits") {
+        traits.retain(|v| !matches!(sval(fields(v), "TraitResourceID").as_str(), "Sickness" | "BloodPlague"));
+    }
+}
+
+/// Items in the locker and with the living.
+fn items_in_use(s: &Save) -> HashSet<i32> {
+    let people = entries(enclave(s).unwrap_or(&[]), "SurvivorSaves").iter().flat_map(|v| surv_refs(fields(v)));
+    let locker = locker_slots(s).map_or(&[][..], items).iter().filter_map(|v| link(fields(v)));
+    people.chain(locker).collect()
+}
+
+/// Things of the body go into the bag. What somebody has taken since then stays with them.
+fn take_back(ps: &mut [Prop], body: &[Val], mut held: HashSet<i32>) -> Result<(), String> {
+    relink(ps, |i| Ok(if held.contains(&i) { -1 } else { i }))?;
+    held.extend(surv_refs(ps));
+    let found: Vec<Val> = body.iter().filter(|v| link(fields(v)).is_some_and(|i| held.insert(i))).cloned().collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    let bag = part_mut(ps, "Inventory").and_then(|b| entries_mut(b, "Slots"));
+    bag.ok_or("the survivor has no bag")?.extend(found);
+    Ok(())
+}
+
+fn bring_back(s: &mut Save, list: usize, entry: usize) -> Result<(), String> {
+    let name = GONE.get(list).ok_or("no such list")?;
+    let held = items_in_use(s);
+    attempt(s, |s| {
+        let mut gone = match take_entry(enclave_mut(s)?, name, entry) {
+            Some(Val::Props(p)) => p,
+            _ => return Err(format!("no entry {entry} in {name}")),
+        };
+        let body = entries(part(&gone, "DeadBodyInventory"), "Slots").to_vec();
+        let found = gone.iter_mut().find(|p| is_survivor(p)).and_then(kids_mut);
+        let mut ps = std::mem::take(found.ok_or("the entry has no survivor")?);
+        if list == DEAD {
+            heal(&mut ps);
+            take_back(&mut ps, &body, held)?;
+        } else {
+            set_bool(&mut ps, "bIsDeparted", false);
+        }
+        survivors_mut(s).and_then(items_mut).ok_or("the save has no survivors")?.push(Val::Props(ps));
+        Ok(())
+    })
+}
+
+// ---- IDs
+
+/// IDs of our people: the living, the dead and those who left.
+fn our_ids(s: &Save) -> Vec<i32> {
+    let ours = enclave(s).unwrap_or(&[]);
+    let gone =
+        GONE.iter().flat_map(|l| entries(ours, l)).flat_map(|v| fields(v).iter().filter(|p| is_survivor(p)).map(kids));
+    let here = entries(ours, "SurvivorSaves").iter().map(fields);
+    here.chain(gone).filter_map(|p| int_field(p, "ID")).collect()
+}
+
+/// IDs of the people in the other enclaves.
+fn other_ids(s: &Save) -> Vec<i32> {
+    let enclaves = map_saves(s).into_iter().flat_map(|m| entries(ecoll(m), "EnclaveSaves"));
+    let people = enclaves.flat_map(|e| entries(fields(e), "SurvivorSaves"));
+    people.filter_map(|p| int_field(fields(p), "ID")).collect()
+}
+
+/// The first ID from `first` on (without it: after our highest one) that nobody in the save has.
+fn free_id(s: &Save, first: Option<i32>) -> Result<i32, String> {
+    let mut used = our_ids(s);
+    let start = first.unwrap_or_else(|| used.iter().max().map_or(1, |m| m.saturating_add(1)));
+    used.extend(other_ids(s));
+    let used: HashSet<i32> = used.into_iter().collect();
+    // the last number stays free: the account file has to hold the one after the new ID
+    (start.max(1)..i32::MAX).find(|i| !used.contains(i)).ok_or_else(|| "no free survivor ID".into())
+}
 
 impl SaveTab {
-    pub(super) fn surv_op(&mut self, a: SAct, dbg: &Arc<Mutex<Option<Result<Db, String>>>>) -> Result<String, String> {
-        let s = self.save.as_mut().ok_or("no save")?;
-        let name_at = |s: &sod2save::Save, i: usize| match survivors(s).map(items).and_then(|v| v.get(i)) { Some(Val::Props(p)) => format!("{} {}", text_of(p, "FirstName"), text_of(p, "LastName")), _ => String::new() };
-        let msg = match a {
-            SAct::Delete(i) => { let n = name_at(s, i); let v = survivors_mut(s).and_then(items_mut).ok_or("no list")?; if i < v.len() { v.remove(i); } self.surv = 0; f("Удалён: {}", &[&n]) }
-            SAct::Clone(i) => {
-                let data = export_survivor(s, i)?;
-                let id = take_id(self.user.as_mut(), s);
-                self.user_dirty |= self.user.is_some();
-                let n = import_survivor(s, &data, id)?;
-                self.surv = survivors(s).map(items).map(|v| v.len() - 1).unwrap_or(0);
-                f("Клон добавлен: {}", &[&n])
-            }
-            SAct::Export(i) => {
-                let data = export_survivor(s, i)?;
-                fs::create_dir_all(surv_dir()).map_err(|e| e.to_string())?;
-                let p = surv_dir().join(format!("{}.sod2surv", safe_name(&name_at(s, i))));
-                fs::write(&p, data).map_err(|e| e.to_string())?;
-                return Ok(f("Записано в файл: {}", &[&p.display()]));
-            }
-            SAct::Import(p) => {
-                let data = fs::read(&p).map_err(|e| e.to_string())?;
-                let id = take_id(self.user.as_mut(), s);
-                self.user_dirty |= self.user.is_some();
-                let n = import_survivor(s, &data, id)?;
-                self.surv = survivors(s).map(items).map(|v| v.len() - 1).unwrap_or(0);
-                f("Добавлен: {}", &[&n])
-            }
-            SAct::Back(l, k) => { bring_back(s, l, k)?; t("Выживший снова в сообществе.").to_string() }
-            SAct::TraitsOut(i) => {
-                let Some(Val::Props(p)) = survivors(s).map(items).and_then(|v| v.get(i)) else { return Err("no survivor".into()) };
-                let ids: Vec<String> = get(p, "Traits").map(items).unwrap_or(&[]).iter().filter_map(|v| if let Val::Props(x) = v { Some(sval(x, "TraitResourceID")) } else { None }).collect();
-                fs::create_dir_all(surv_dir()).map_err(|e| e.to_string())?;
-                let fp = surv_dir().join(format!("{} traits.txt", safe_name(&name_at(s, i))));
-                fs::write(&fp, ids.join("\n")).map_err(|e| e.to_string())?;
-                return Ok(f("Записано в файл: {}", &[&fp.display()]));
-            }
-            SAct::TraitsIn(i, fp) => {
-                let txt = fs::read_to_string(&fp).map_err(|e| e.to_string())?;
-                let g = dbg.lock().unwrap();
-                let Some(Ok(db)) = g.as_ref() else { return Err("no data".into()) };
-                let Some(Val::Props(p)) = survivors_mut(s).and_then(items_mut).and_then(|v| v.get_mut(i)) else { return Err("no survivor".into()) };
-                let have: Vec<String> = get(p, "Traits").map(items).unwrap_or(&[]).iter().filter_map(|v| if let Val::Props(x) = v { Some(sval(x, "TraitResourceID")) } else { None }).collect();
-                let mut n = 0;
-                for id in txt.lines().map(str::trim).filter(|l| !l.is_empty()) { if !have.iter().any(|h| h == id) && db.traits.contains_key(id) { apply(p, Act::AddTrait(id.to_string()), db); n += 1; } }
-                f("Трейтов добавлено: {}", &[&n])
-            }
-        };
+    fn open_save(&self) -> Result<&Save, String> {
+        self.save.as_ref().ok_or_else(|| "no save is open".into())
+    }
+
+    /// A survivor from file bytes, with a new ID. The ID is used up only when the survivor is in.
+    fn take_in(&mut self, data: &[u8]) -> Result<String, String> {
+        let from_account = self.user.as_ref().and_then(|u| int_field(&u.props, NEXT_ID));
+        let id = free_id(self.open_save()?, from_account)?;
+        let save = self.save.as_mut().ok_or("no save is open")?;
+        let name = import_survivor(save, data, id)?;
+        self.surv = survivors(save).map_or(0, |p| items(p).len()).saturating_sub(1);
         self.dirty = true;
-        Ok(msg)
+        if let Some(user) = self.user.as_mut().filter(|_| from_account.is_some()) {
+            set_val(&mut user.props, NEXT_ID, Val::I32(id + 1));
+            self.user_dirty = true;
+        }
+        Ok(name)
+    }
+
+    fn delete_survivor(&mut self, i: usize) -> Result<String, String> {
+        let name = full_name(person(self.open_save()?, i)?);
+        if let Some(all) = self.save.as_mut().and_then(survivors_mut).and_then(items_mut) {
+            all.remove(i);
+        }
+        (self.surv, self.dirty) = (0, true);
+        Ok(f("Удалён: {}", &[&name]))
+    }
+
+    fn survivor_to_file(&self, i: usize) -> Result<String, String> {
+        let s = self.open_save()?;
+        let name = safe_name(&full_name(person(s, i)?));
+        let path = write_file(&format!("{name}.sod2surv"), &export_survivor(s, i)?)?;
+        Ok(f("Записано в файл: {}", &[&path.display()]))
+    }
+
+    fn traits_to_file(&self, i: usize) -> Result<String, String> {
+        let ps = person(self.open_save()?, i)?;
+        let lines: String = trait_ids(ps).iter().map(|id| format!("{id}\n")).collect();
+        let path = write_file(&format!("{} traits.txt", safe_name(&full_name(ps))), lines.as_bytes())?;
+        Ok(f("Записано в файл: {}", &[&path.display()]))
+    }
+
+    fn traits_from_file(&mut self, i: usize, path: &Path, data: &GameData) -> Result<String, String> {
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let guard = data.lock().map_err(|e| e.to_string())?;
+        let Some(Ok(db)) = guard.as_ref() else { return Err("the game data is not read yet".into()) };
+        let people =
+            self.save.as_mut().and_then(survivors_mut).and_then(items_mut).ok_or("the save has no survivors")?;
+        let ps = people.get_mut(i).and_then(fields_mut).ok_or_else(|| format!("no survivor {i}"))?;
+        let before = trait_ids(ps).len();
+        for id in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
+            if db.traits.contains_key(id) && !trait_ids(ps).iter().any(|x| x == id) {
+                apply(ps, Act::AddTrait(id.to_string()), db);
+            }
+        }
+        let added = trait_ids(ps).len().saturating_sub(before);
+        self.dirty |= added > 0;
+        Ok(f("Трейтов добавлено: {}", &[&added]))
+    }
+
+    /// Does one action of the survivor page; gives the message for the status line.
+    pub(super) fn surv_op(&mut self, act: SAct, data: &GameData) -> Result<String, String> {
+        match act {
+            SAct::Delete(i) => self.delete_survivor(i),
+            SAct::Clone(i) => {
+                let copy = export_survivor(self.open_save()?, i)?;
+                self.take_in(&copy).map(|name| f("Клон добавлен: {}", &[&name]))
+            }
+            SAct::Import(path) => {
+                let copy = fs::read(&path).map_err(|e| e.to_string())?;
+                self.take_in(&copy).map(|name| f("Добавлен: {}", &[&name]))
+            }
+            SAct::Export(i) => self.survivor_to_file(i),
+            SAct::Back(list, entry) => {
+                bring_back(self.save.as_mut().ok_or("no save is open")?, list, entry)?;
+                self.dirty = true;
+                Ok(t("Выживший снова в сообществе.").into())
+            }
+            SAct::TraitsOut(i) => self.traits_to_file(i),
+            SAct::TraitsIn(i, path) => self.traits_from_file(i, &path, data),
+        }
     }
 }

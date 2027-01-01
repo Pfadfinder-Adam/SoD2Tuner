@@ -138,7 +138,7 @@ impl SaveTab {
 
 impl MapPage {
     /// the map from the game files; the first time another thread reads it
-    fn world(&mut self, archetype: &str, db: &Db, ctx: &egui::Context) -> Option<Result<Arc<WorldMap>, String>> {
+    pub(super) fn world(&mut self, archetype: &str, db: &Db, ctx: &egui::Context) -> Option<Result<Arc<WorldMap>, String>> {
         let mut maps = self.maps.lock().unwrap();
         if let Some(m) = maps.get(archetype) { return m.clone(); }
         maps.insert(archetype.to_string(), None);

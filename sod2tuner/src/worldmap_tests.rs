@@ -26,7 +26,7 @@ fn a_later_layer_covers_an_earlier_one() {
 
 #[test]
 fn a_turned_box_keeps_its_size() {
-    let b = BoxOf { pos: [10.0, 20.0], half: [3.0, 1.0], turn: 90f32.to_radians() };
+    let b = BoxOf { pos: [10.0, 20.0], half: [3.0, 1.0], turn: 90f32.to_radians(), ..Default::default() };
     let c = b.corners();
     assert!((c[0][0] - 11.0).abs() < 1e-3 && (c[0][1] - 17.0).abs() < 1e-3, "{c:?}");
 }

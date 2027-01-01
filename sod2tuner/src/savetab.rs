@@ -1,4 +1,4 @@
-//! Save editor tab (port of Community Editor, step by step). Reads/writes .sav with sod2save, game data from gamedb.
+//! Save editor tab: the window part and the small readers of the save tree. Edits are in the modules below, the disk in store.rs.
 use crate::page;
 use crate::skillrules::SkillOp;
 use crate::gamedb::{clean, Db};
@@ -13,6 +13,7 @@ mod base_ui;
 mod community;
 mod community_ui;
 mod enclaves;
+mod integrity;
 mod locker;
 mod locker_ui;
 mod look;
@@ -20,11 +21,25 @@ mod map_data;
 mod map_ui;
 mod plague;
 mod roster;
+#[cfg(test)]
+mod sample;
+#[cfg(test)]
+mod behaviour_tests;
+#[cfg(test)]
+mod heart_tests;
+#[cfg(test)]
+mod integrity_tests;
+#[cfg(test)]
+mod random_tests;
+#[cfg(test)]
+mod store_tests;
 mod selftest;
 mod skill_cards;
 mod skill_lines;
+mod store;
 mod survivors;
 mod survivors_ui;
+mod tree;
 mod vehicles;
 mod vehicles_ui;
 use base::*;
@@ -35,6 +50,7 @@ use look::*;
 use plague::*;
 use roster::*;
 use skill_cards::*;
+use store::save_dir_files;
 use survivors::*;
 use vehicles::*;
 pub use selftest::selftest;
@@ -74,19 +90,9 @@ pub struct SaveTab {
     lock_clear: bool,
     veh_del: bool,
     bak_ask: Option<usize>,
+    /// map number that waits for the game files to get a new plague heart
+    heart_wait: Option<usize>,
     map: map_ui::MapPage,
-}
-
-/// SaveGame_*.sav files of all Steam accounts, the newest first
-fn save_dir_files() -> Vec<PathBuf> {
-    let Ok(base) = std::env::var("LOCALAPPDATA") else { return vec![] };
-    let list = |d: PathBuf| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    let is_save = |p: &PathBuf| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("SaveGame_") && n.ends_with(".sav") });
-    let accounts = list(Path::new(&base).join("StateOfDecay2/Saved/Steam"));
-    let games = accounts.into_iter().flat_map(list);
-    let mut v: Vec<PathBuf> = games.flat_map(|g| list(g.join("Release/v2"))).filter(is_save).collect();
-    v.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).and_then(|m| m.modified()).ok()));
-    v
 }
 
 // ---- save tree helpers ----
@@ -129,40 +135,13 @@ fn survivors_mut(s: &mut sod2save::Save) -> Option<&mut Prop> {
 
 impl SaveTab {
     pub fn new() -> Self {
-        SaveTab { map: Default::default(), files: save_dir_files(), sel: 0, save: None, status: String::new(), db: Arc::new(Mutex::new(None)), db_started: false, icons: HashMap::new(), surv: 0, dirty: false, picker: 0, filter: String::new(), view: 0, sel_item: None, veh: 0, lfilter: String::new(), cat_filter: String::new(), sel_skill: String::new(), with_trait: true, slot: 0, ffilter: String::new(), all_mods: false, all_pas: false, del_ask: false, user: None, user_dirty: false, surv_del: false, encl_del: None, lock_clear: false, veh_del: false, bak_ask: None }
+        SaveTab { map: Default::default(), files: save_dir_files(), sel: 0, save: None, status: String::new(), db: Arc::new(Mutex::new(None)), db_started: false, icons: HashMap::new(), surv: 0, dirty: false, picker: 0, filter: String::new(), view: 0, sel_item: None, veh: 0, lfilter: String::new(), cat_filter: String::new(), sel_skill: String::new(), with_trait: true, slot: 0, ffilter: String::new(), all_mods: false, all_pas: false, del_ask: false, user: None, user_dirty: false, surv_del: false, encl_del: None, lock_clear: false, veh_del: false, bak_ask: None, heart_wait: None }
     }
     fn start_db(&mut self, game_paks: &str, ctx: &egui::Context) {
         if self.db_started { return; }
         self.db_started = true;
         let (slot, gp, ctx) = (self.db.clone(), game_paks.to_string(), ctx.clone());
         std::thread::spawn(move || { let r = Db::load(&gp); *slot.lock().unwrap() = Some(r); ctx.request_repaint(); });
-    }
-    fn open(&mut self) {
-        self.save = None; self.dirty = false; self.surv = 0;
-        let Some(p) = self.files.get(self.sel) else { return };
-        self.user = fs::read(p.with_file_name("SaveUser.sav")).ok().and_then(|b| sod2save::Save::read(&b).ok()); self.user_dirty = false;
-        match fs::read(p).map_err(|e| e.to_string()).and_then(|b| sod2save::Save::read(&b)) {
-            Ok(s) => { self.status = f("Открыт: {}", &[&p.file_name().unwrap().to_string_lossy()]); self.save = Some(s); }
-            Err(e) => self.status = f("Ошибка: {}", &[&e]),
-        }
-    }
-    fn write(&mut self) -> Result<String, String> {
-        let p = self.files.get(self.sel).ok_or("no file")?.clone();
-        if crate::game::game_running() { return Err(t("Игра запущена. Закрой её и запиши снова.").into()) }
-        let s = self.save.as_ref().ok_or("no save")?;
-        let bak = crate::backups().join("saves").join(format!("{}", crate::now()));
-        fs::create_dir_all(&bak).map_err(|e| e.to_string())?;
-        // whole folder: SaveUser.sav belongs to the same state
-        for e in fs::read_dir(p.parent().unwrap()).map_err(|e| e.to_string())?.flatten() {
-            if e.path().is_file() { fs::copy(e.path(), bak.join(e.file_name())).map_err(|e| e.to_string())?; }
-        }
-        let bytes = s.write();
-        // self check: the written file must read back
-        sod2save::Save::read(&bytes)?;
-        fs::write(&p, bytes).map_err(|e| e.to_string())?;
-        self.dirty = false;
-        if self.user_dirty { if let Some(u) = &self.user { let b = u.write(); sod2save::Save::read(&b)?; fs::write(p.with_file_name("SaveUser.sav"), b).map_err(|e| e.to_string())?; } self.user_dirty = false; }
-        Ok(f("Записано. Бэкап: {}", &[&bak.display()]))
     }
     fn icon(&mut self, ctx: &egui::Context, db: &Db, obj: &str) -> Option<egui::TextureHandle> {
         if obj.is_empty() || obj == "None" { return None; }
