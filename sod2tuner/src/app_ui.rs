@@ -210,6 +210,8 @@ impl App {
         if menu_item(ui, "Вернуть убранные моды", "") { *msg = Some(self.return_mods()); }
         ui.separator();
         self.switches(ui, msg);
+        ui.separator();
+        credits::all(ui);
     }
 
     /// mods of their own, each with one on/off line

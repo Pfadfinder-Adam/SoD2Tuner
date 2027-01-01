@@ -5,21 +5,23 @@ pub(super) const GREEN: Color32 = Color32::from_rgb(80, 200, 90);
 pub(super) const BLUE: Color32 = Color32::from_rgb(70, 125, 220);
 pub(super) const TEAL: Color32 = Color32::from_rgb(60, 170, 175);
 pub(super) const ORANGE: Color32 = Color32::from_rgb(240, 150, 50);
+pub(super) const RED: Color32 = Color32::from_rgb(235, 80, 70);
 pub(super) const YELLOW: Color32 = Color32::from_rgb(200, 170, 70);
 
 /// a slot drawn on the plan
-pub(super) struct Mark { pub(super) pos: [f32; 3], pub(super) yaw: f32, pub(super) large: bool, pub(super) indoor: bool, pub(super) builtin: bool, pub(super) moved: bool, pub(super) line: Option<usize>, pub(super) tip: String }
+pub(super) struct Mark { pub(super) pos: [f32; 3], pub(super) yaw: f32, pub(super) large: bool, pub(super) indoor: bool, pub(super) builtin: bool, pub(super) moved: bool, pub(super) id: Id, pub(super) tip: String }
 
 impl Mark {
-    /// a line of layout.txt: the slot was moved in the game
+    fn is_new(&self) -> bool { matches!(self.id, Id::New(_)) }
+    pub(super) fn can_move(&self) -> bool { !self.builtin }
+    /// a line of layout.txt: the slot was moved
     pub(super) fn move_to(&mut self, l: &layout::Line) { (self.pos, self.yaw, self.moved) = ([l.n[0], l.n[1], l.n[2]], l.n[4], true); }
+    /// the real size of a built-in one is not known
+    fn half(&self) -> f32 { if self.builtin { 200.0 } else { half(self.large) } }
     fn color(&self) -> Color32 {
-        if self.line.is_some() { GREEN } else if self.builtin { Color32::from_gray(120) } else if self.indoor { TEAL } else { BLUE }
+        if self.is_new() { GREEN } else if self.builtin { Color32::from_gray(120) } else if self.indoor { TEAL } else { BLUE }
     }
 }
-
-/// half of the side of a slot on the plan
-fn half(large: bool) -> f32 { if large { 400.0 } else { 200.0 } }
 
 /// part of the world to show (x0, x1, y0, y1): bounds box, else slots
 fn extent(b: &Base, marks: &[Mark]) -> (f32, f32, f32, f32) {
@@ -58,7 +60,7 @@ impl View {
             st.pan.y = wy - (hp.y - self.center.y) / k - self.mid.y;
         }
         let by = |b| resp.dragged_by(b);
-        if by(egui::PointerButton::Secondary) || by(egui::PointerButton::Middle) || (by(egui::PointerButton::Primary) && st.add.is_none()) { st.pan -= resp.drag_delta() / self.k; }
+        if by(egui::PointerButton::Secondary) || by(egui::PointerButton::Middle) || (by(egui::PointerButton::Primary) && st.add.is_none() && st.drag.is_none()) { st.pan -= resp.drag_delta() / self.k; }
     }
 
     /// kind: 0 building, 1 room, else the safe zone circle (center bx[0..2], radius bx[2])
@@ -74,24 +76,29 @@ impl View {
         }
     }
 
-    fn draw_mark(&self, pc: &egui::Painter, m: &Mark, selected: bool) {
-        let stroke = if selected { Stroke::new(2.5, Color32::WHITE) } else if m.moved { Stroke::new(1.5, ORANGE) } else { Stroke::new(1.0, Color32::from_gray(20)) };
-        let hw = half(m.large);
+    fn draw_mark(&self, pc: &egui::Painter, m: &Mark, selected: bool, bad: bool) {
+        let stroke = if bad { Stroke::new(2.5, RED) } else if selected { Stroke::new(2.5, Color32::WHITE) } else if m.moved { Stroke::new(1.5, ORANGE) } else { Stroke::new(1.0, Color32::from_gray(20)) };
+        let hw = m.half();
         pc.add(egui::Shape::convex_polygon(self.quad([m.pos[0], m.pos[1], hw, hw, m.yaw]), m.color().gamma_multiply(0.85), stroke));
-        if let Some(l) = m.line { pc.text(self.to(m.pos[0], m.pos[1]), egui::Align2::CENTER_CENTER, format!("#{}", l + 1), egui::FontId::proportional(12.0), Color32::BLACK); }
+        if let Id::New(l) = m.id { pc.text(self.to(m.pos[0], m.pos[1]), egui::Align2::CENTER_CENTER, format!("#{}", l + 1), egui::FontId::proportional(12.0), Color32::BLACK); }
     }
+
+    /// middle of the side at the +X of the slot
+    fn quad_front(&self, s: &Square) -> Pos2 { let (sin, cos) = s.yaw.to_radians().sin_cos(); self.to(s.x + half(s.large) * cos, s.y + half(s.large) * sin) }
 
     /// the mark under the cursor
     fn nearest(&self, marks: &[Mark], cursor: Pos2) -> Option<usize> {
         let far = |m: &Mark| self.to(m.pos[0], m.pos[1]).distance(cursor);
-        let near = marks.iter().enumerate().filter(|(_, m)| far(m) < (half(m.large) * self.k).max(10.0));
+        let near = marks.iter().enumerate().filter(|(_, m)| far(m) < (m.half() * self.k).max(10.0));
         near.min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(i, _)| i)
     }
 
     /// the new slot under the cursor
-    fn draw_ghost(&self, pc: &egui::Painter, large: bool, cursor: Pos2) {
-        let (x, y) = self.from(cursor);
-        pc.add(egui::Shape::convex_polygon(self.quad([x, y, half(large), half(large), 0.0]), Color32::from_rgba_unmultiplied(80, 200, 90, 90), Stroke::new(1.0, GREEN)));
+    fn draw_ghost(&self, pc: &egui::Painter, s: &Square, bad: bool) {
+        let color = if bad { RED } else { GREEN };
+        pc.add(egui::Shape::convex_polygon(self.quad([s.x, s.y, half(s.large), half(s.large), s.yaw]), color.gamma_multiply(0.35), Stroke::new(1.5, color)));
+        // the side the building looks to
+        pc.line_segment([self.to(s.x, s.y), self.quad_front(s)], Stroke::new(2.0, color));
     }
 }
 
@@ -103,39 +110,80 @@ fn draw_tip(pc: &egui::Painter, tip: &str, cursor: Pos2) {
 }
 
 /// a click on the plan
-pub(super) enum Hit { Place { large: bool, x: f32, y: f32 }, Select(Option<usize>) }
+pub(super) enum Hit { Place(Square), Move { id: Id, x: f32, y: f32 }, Select(Option<Id>) }
 
-/// draws the plan; returns the click
-pub(super) fn show(ui: &mut egui::Ui, st: &mut St, b: &Base, marks: &[Mark]) -> Option<Hit> {
+/// height of the nearest slot: the plan has no ground height
+fn floor_at(marks: &[Mark], x: f32, y: f32) -> f32 {
+    let far = |m: &Mark| (m.pos[0] - x).hypot(m.pos[1] - y);
+    marks.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map_or(0.0, |m| m.pos[2])
+}
+
+/// a drag that starts on a slot (not a built-in one) moves that slot, else it moves the plan
+fn grab(v: &View, resp: &egui::Response, ui: &egui::Ui, st: &mut St, marks: &[Mark]) {
+    if !resp.drag_started_by(egui::PointerButton::Primary) || st.add.is_some() { return; }
+    let Some(from) = ui.input(|i| i.pointer.press_origin()) else { return };
+    let Some(m) = v.nearest(marks, from).map(|i| &marks[i]).filter(|m| m.can_move()) else { return };
+    let (x, y) = v.from(from);
+    (st.sel, st.drag) = (Some(m.id), Some((m.id, m.pos[0] - x, m.pos[1] - y)));
+}
+
+/// draws the plan; returns the click. `yaw` = turn of the slot that is being placed
+pub(super) fn show(ui: &mut egui::Ui, st: &mut St, b: &Base, marks: &[Mark], yaw: f32) -> Option<Hit> {
     let h = ui.available_height().max(260.0);
     let (resp, painter) = ui.allocate_painter(egui::vec2(ui.available_width(), h), egui::Sense::click_and_drag());
     painter.rect_filled(resp.rect, 4.0, Color32::from_gray(24));
     let v = View::new(resp.rect, extent(b, marks), st);
+    grab(&v, &resp, ui, st, marks);
     v.user_move(ui, &resp, st);
     let pc = painter.with_clip_rect(resp.rect);
     for (bx, kind) in &b.boxes { v.draw_box(&pc, *bx, *kind); }
-    for m in marks { v.draw_mark(&pc, m, m.line.is_some() && m.line == st.sel); }
+    let drag = st.drag;
+    let squares: Vec<(Id, Square)> = marks.iter().map(|m| (m.id, Square::of(m))).collect();
+    let without = |id: Option<Id>| -> Vec<Square> { squares.iter().zip(marks).filter(|(s, m)| !m.builtin && Some(s.0) != id).map(|(s, _)| s.1).collect() };
+    for (i, m) in marks.iter().enumerate().filter(|(_, m)| drag.is_none_or(|d| m.id != d.0)) {
+        let bad = (m.is_new() || m.moved) && !trouble(&squares[i].1, &without(Some(m.id)), &b.boxes).is_empty();
+        v.draw_mark(&pc, m, Some(m.id) == st.sel, bad);
+    }
+    let cursor = resp.interact_pointer_pos().or(resp.hover_pos());
     let hot = resp.hover_pos().and_then(|hp| v.nearest(marks, hp));
-    match (st.add, hot, resp.hover_pos()) {
-        (Some(large), _, Some(hp)) => v.draw_ghost(&pc, large, hp),
+    // the slot in the hand: a new one or a dragged one
+    let hand = cursor.and_then(|p| {
+        let (x, y) = v.from(p);
+        let (raw, id) = match (st.add, drag) {
+            (Some(large), _) => (Square { x, y, z: floor_at(marks, x, y), yaw, large }, None),
+            (None, Some((l, dx, dy))) => (Square { x: x + dx, y: y + dy, ..squares.iter().find(|s| s.0 == l)?.1 }, Some(l)),
+            _ => return None,
+        };
+        let others = without(id);
+        let to = snapped(raw, &others, st.snap);
+        Some((to, trouble(&to, &others, &b.boxes), p))
+    });
+    match (&hand, hot, resp.hover_pos()) {
+        (Some((to, bad, p)), ..) => {
+            v.draw_ghost(&pc, to, !bad.is_empty());
+            let turn = format!("{:.0}°", to.yaw);
+            draw_tip(&pc, &if bad.is_empty() { turn } else { format!("{turn}  ·  {}", t(bad)) }, *p);
+        }
         (None, Some(i), Some(hp)) => draw_tip(&pc, &marks[i].tip, hp),
         _ => {}
     }
-    if !resp.clicked() { return None; }
-    if let (Some(large), Some(hp)) = (st.add, resp.interact_pointer_pos()) {
-        let (x, y) = v.from(hp);
-        return Some(Hit::Place { large, x, y });
+    if let Some((id, ..)) = drag {
+        if ui.input(|i| i.pointer.primary_down()) { return None; }
+        st.drag = None;
+        return hand.map(|(to, ..)| Hit::Move { id, x: to.x, y: to.y });
     }
-    Some(Hit::Select(hot.and_then(|i| marks[i].line)))
+    if !resp.clicked() { return None; }
+    if let (Some(_), Some((to, ..))) = (st.add, hand) { return Some(Hit::Place(to)); }
+    Some(Hit::Select(hot.map(|i| &marks[i]).filter(|m| m.can_move()).map(|m| m.id)))
 }
 
 pub(super) fn legend(ui: &mut egui::Ui) {
-    let rows = [(BLUE, "наружное"), (TEAL, "внутреннее"), (Color32::from_gray(120), "встроенное"), (GREEN, "твоё новое"), (ORANGE, "сдвинуто в игре (рамка)"), (YELLOW, "граница базы: безопасная зона игры, без вышек (пунктир)")];
+    let rows = [(BLUE, "наружное"), (TEAL, "внутреннее"), (Color32::from_gray(120), "встроенное"), (GREEN, "твоё новое"), (ORANGE, "сдвинуто (рамка)"), (RED, "наложение или за границей"), (YELLOW, "граница базы: безопасная зона игры, без вышек (пунктир)")];
     for (c, s) in rows {
         ui.horizontal(|ui| {
             ui.colored_label(c, "■");
             ui.add(egui::Label::new(t(s)).truncate()).on_hover_text(t(s));
         });
     }
-    ui.add(egui::Label::new(egui::RichText::new(t("Колесо — масштаб, правая кнопка — сдвиг плана. Размер квадратов условный.")).weak().small()).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(t("Колесо — масштаб, правая кнопка — сдвиг плана. Место тащи левой кнопкой. Размер встроенных условный.")).weak().small()).wrap());
 }

@@ -19,8 +19,9 @@ pub fn f(tpl: &str, args: &[&dyn std::fmt::Display]) -> String {
     out
 }
 
-pub fn t(ru: &str) -> &str {
-    if !en() { return ru; }
+pub fn t(ru: &str) -> &str { if en() { english(ru) } else { ru } }
+/// English of a source string; a string without English comes back as it is
+pub fn english(ru: &str) -> &str {
     match ru {
         // save editor
         // what facilities give
@@ -293,6 +294,28 @@ pub fn t(ru: &str) -> &str {
         "Отмена" => "Cancel",
         "Новое место: в игре F8, наведи камеру и нажми Insert (большое) или Shift+Insert (малое). ЛКМ — поставить, колесо — повернуть, Del — убрать. Место сразу попадёт в список «Новые места». Закрой игру и нажми «Записать места базы». Строить на новом месте можно только после записи и перезапуска игры." => "New slot: in the game press F8, aim the camera and press Insert (large) or Shift+Insert (small). LMB places it, wheel turns it, Del removes it. The slot goes to the list «New slots» at once. Close the game and press «Write base slots». Build on a new slot only after the write and a game restart.",
         "Не убирай и не меняй порядок новых мест, где уже есть постройки: номер места = его порядок, сейв помнит постройку по номеру." => "Do not remove or reorder new slots that have buildings: the slot number is its order, the save keeps the building by number.",
+        "Накладывается на другое место" => "Overlaps another slot",
+        "За границей базы" => "Outside the base bounds",
+        "наложение или за границей" => "overlap or out of bounds",
+        "Файлы мест изменились не здесь: отменять нечего." => "The slot files were changed elsewhere: nothing to undo.",
+        "Отменено. Нажми «Записать места базы»." => "Undone. Press «Write base slots».",
+        "Место #{} изменено. Нажми «Записать места базы»." => "Slot #{} changed. Press «Write base slots».",
+        "Выбери место: его можно тащить мышью, крутить Q / E и менять высоту. Встроенные (серые) не двигаются." => "Select a slot: drag it with the mouse, turn it with Q / E, change its height. Built-in ones (grey) do not move.",
+        "Место #{}" => "Slot #{}",
+        "Поворот" => "Turn",
+        "Высота" => "Height",
+        " м" => " m",
+        "От нуля базы. Рядом с местом той же высоты пол обычно тот же." => "From the base origin. Next to a slot of the same height the floor is usually the same.",
+        "к соседям" => "to neighbours",
+        "сетка 0.5 м" => "grid 0.5 m",
+        "выключено" => "off",
+        "Прилипание:" => "Snap:",
+        "К соседям: место встаёт край к краю или по средней линии соседнего места." => "To neighbours: the slot goes side to side with the next slot or on its middle line.",
+        "↶ Отменить" => "↶ Undo",
+        "Идеи редактора сохранений:" => "Save editor ideas:",
+        "Идеи редактора базы:" => "Base editor ideas:",
+        "Цена стройки и действий построек" => "Facility build and action cost",
+        "Материалы, влияние и предметы за постройку, улучшение, крафт и другие действия построек. 0.5 = в 2 раза дешевле. Не меньше 1." => "Materials, influence and items for building, upgrades, crafting and other facility actions. 0.5 = half the price. Not less than 1.",
         "Сдвинутые места" => "Moved slots",
         "Новые места" => "New slots",
         "сдвиг {} м" => "moved {} m",
@@ -305,13 +328,20 @@ pub fn t(ru: &str) -> &str {
         "#{} новое место ({})" => "#{} new slot ({})",
         "#{} убрано (номер занят)" => "#{} removed (number kept)",
         "Заново найти в паках игры карты со слотами баз" => "Find the maps with base slots in the game paks again",
-        "Колесо — масштаб, правая кнопка — сдвиг плана. Размер квадратов условный." => "Wheel = zoom, right button = move the plan. Square size is not real.",
+        "Колесо — масштаб, правая кнопка — сдвиг плана. Место тащи левой кнопкой. Размер встроенных условный." => "Wheel = zoom, right button = move the plan. Drag a slot with the left button. The size of built-in ones is not real.",
+        "Игра запущена: здесь ничего не меняется. Добавь место прямо в игре: на своей базе нажми F8, потом Insert, наведи и нажми левую кнопку. F5 меняет вид места. Перезапуск не нужен." => "The game is running: nothing changes here. Add the slot in the game itself: at your base press F8, then Insert, aim and press the left button. F5 changes the kind of slot. No restart is needed.",
+        "Без перезапуска место добавляется только в самой игре: на своей базе F8, потом Insert, левая кнопка ставит. Здесь, на плане, места меняются при закрытой игре." => "Without a restart a slot is added only in the game itself: at your base F8, then Insert, the left button places it. Here on the plan slots change while the game is closed.",
         "Место #{} поставлено. Закрой игру и нажми «Записать места базы»." => "Slot #{} placed. Close the game and press «Write base slots».",
         "Место #{} убрано. Нажми «Записать места базы»." => "Slot #{} removed. Press «Write base slots».",
         "Нельзя добавить: база полна ({} места)." => "Can't add: base is full ({} slots).",
         "На базе {} больше {} мест, игра столько не держит. Убери лишние новые места." => "Base {} has more than {} slots, the game cannot hold that. Remove some new slots.",
         "Нет образца такого размера на этой базе (или карта базы не найдена)." => "This base has no source slot of this size (or its map was not found).",
-        "Новое место: выбери базу, нажми «Малое место» или «Большое место» и кликни на плане. Потом закрой игру и нажми «Записать места базы». В игре место только двигают: F8, ЛКМ — взять, ЛКМ — поставить." => "New slot: choose the base, press «Small slot» or «Large slot» and click on the plan. Then close the game and press «Write base slots». In the game slots are only moved: F8, LMB = take, LMB = put.",
+        "Новое место: выбери базу, нажми «Малое место» или «Большое место» и кликни на плане. Потом закрой игру и нажми «Записать места базы». Обычные места игры тоже можно тащить и крутить на плане." => "New slot: choose the base, press «Small slot» or «Large slot» and click on the plan. Then close the game and press «Write base slots». The game's own slots can be dragged and turned on the plan too.",
+        "Карта этой базы не найдена. Нажми «Найти карты»." => "The map of this base was not found. Press «Find maps».",
+        "Место стоит как в игре. Нажми «Записать места базы»." => "The slot stands as in the game. Press «Write base slots».",
+        "Место игры сдвинуто. Нажми «Записать места базы»." => "The game's slot is moved. Press «Write base slots».",
+        "Кнопки новых мест на экране базы (проба)" => "Buttons of new slots on the base screen (trial)",
+        "Ещё не проверено в игре. Если экран базы вылетает, сними галочку и запиши места снова." => "Not checked in the game yet. If the base screen crashes, untick this and write the slots again.",
         "Потом кликни на плане, где поставить" => "Then click on the plan where to put it",
         "Списки мест" => "Slot lists",
         "Только своё новое место (зелёное)" => "Only your own new slot (green)",
@@ -321,7 +351,7 @@ pub fn t(ru: &str) -> &str {
         "встроенное" => "built-in",
         "ищу карты баз…" => "finding base maps…",
         "граница базы: безопасная зона игры, без вышек (пунктир)" => "base bounds: the game's safe zone, no watchtowers (dashed)",
-        "сдвинуто в игре (рамка)" => "moved in game (frame)",
+        "сдвинуто (рамка)" => "moved (frame)",
         "твоё новое" => "your new",
         "✕ Убрать выбранное" => "✕ Remove selected",
         "➕ Большое место" => "➕ Large slot",

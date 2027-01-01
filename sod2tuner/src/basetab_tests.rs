@@ -30,7 +30,7 @@ pub(super) fn on_new_state(st: &mut St) {
     st.base = BASES.lock().unwrap()[i].clone();
     st.add = match mode { 1 => Some(false), 2 => Some(true), _ => None };
     st.shelter = (mode == 2).then_some(true);
-    st.sel = (mode == 3).then_some(0);
+    st.sel = (mode == 3).then_some(Id::New(0));
 }
 
 pub fn state() -> String {

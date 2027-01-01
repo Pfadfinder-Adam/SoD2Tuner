@@ -8,6 +8,7 @@ Tool for State of Decay 2 (Steam, Windows). Two parts:
 Download: [Nexus Mods](https://www.nexusmods.com/stateofdecay2/mods/1885)
 
 Save editor idea: Community Editor by KaiHeilos (Nexus mod 45). No code from it is used.
+Base editor ideas: [DIYBase](https://www.nexusmods.com/stateofdecay2/mods/1894) by DYoyor. No code from it is used.
 Icons and texts are read from the game files on the player's PC. No game files are in this repository.
 
 ## Build
@@ -20,6 +21,7 @@ cargo build --release
 ```
 
 The exe is `sod2tuner\target\release\sod2tuner.exe`. The Nexus file is built from this code the same way.
+GitHub tests and builds every change (tab "Actions"). Those files are test builds, not releases.
 
 Folders:
 

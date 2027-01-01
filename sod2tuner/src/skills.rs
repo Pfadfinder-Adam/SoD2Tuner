@@ -1,4 +1,4 @@
-//! Mod 906 "knowledge v3" (2026-12-13, one star rule 2026-12-20): 16 survivors hold all 52 knowledges once.
+//! Mod 906 "knowledge v3": 16 survivors hold all 52 knowledges once.
 //! - 8 base community skills keep their own knowledge (vanilla).
 //! - 8 Red Talon skills become uncommon specializations of the 8 base skills, 2 own knowledges each
 //!   (a specialist also gives the parent's knowledge = 3). They get the bonuses of the normal specializations

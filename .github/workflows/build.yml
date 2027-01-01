@@ -1,0 +1,55 @@
+name: build
+on:
+  push:
+    paths: ["sod2tuner/**", "sod2pak/**", "sod2save/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  # public = the program for players, base-slots = with the experimental "Base slots" page
+  tuner:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: public, flags: "" }
+          - { name: base-slots, flags: "--features base_slots" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sod2tuner
+          key: ${{ matrix.name }}
+      - name: Test
+        working-directory: sod2tuner
+        run: cargo test --release --locked ${{ matrix.flags }}
+      - name: Build
+        working-directory: sod2tuner
+        run: cargo build --release --locked ${{ matrix.flags }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sod2tuner-${{ matrix.name }}
+          path: sod2tuner/target/release/sod2tuner.exe
+          retention-days: 14
+          if-no-files-found: error
+  libraries:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test sod2pak
+        working-directory: sod2pak
+        run: cargo test --release --locked
+      - name: Test sod2save
+        working-directory: sod2save
+        run: cargo test --release --locked

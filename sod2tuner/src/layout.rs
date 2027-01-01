@@ -16,7 +16,7 @@ pub fn path() -> String { format!(r"{}\layout.txt", dir()) }
 pub fn new_path() -> String { format!(r"{}\newslots.txt", dir()) }
 
 /// GameSystems/BaseManagement/*_prefab (FacilitySlotResources: data) and Art/Prefabs/Bases/*_prefab* (FacilitySlotPlacements:
-/// the placement the game spawns the slot actors from; test 2026-12-06 showed the data asset alone does not move slots).
+/// the placement the game spawns the slot actors from; a test showed the data asset alone does not move slots).
 pub fn is_prefab(short: &str) -> bool {
     (short.starts_with("GameSystems/BaseManagement/") || short.starts_with("Art/Prefabs/Bases/")) && short.contains("_prefab") && short.ends_with(".uasset")
 }
@@ -56,6 +56,8 @@ pub fn save_new(v: &[New]) -> std::io::Result<()> {
     let s: String = v.iter().map(|l| format!("{}{} {} {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}{}\n", if l.dead { DEAD } else { "" }, l.actor, l.pkg, l.n[0], l.n[1], l.n[2], l.n[3], l.n[4], l.n[5], match l.shelter { Some(true) => " in", Some(false) => " out", None => "" })).collect();
     std::fs::write(new_path(), s)
 }
+/// no moved and no new slots at all
+pub fn nothing_listed() -> bool { read().is_empty() && read_new().is_empty() }
 /// newslots_map.txt, written with the layout pak: "line actor map" = newslots.txt line index -> name of its slot actor
 /// in the pak (the tunernative DLL reads it: Del in the in-game editor marks that line dead).
 pub fn map_path() -> String { format!(r"{}\newslots_map.txt", dir()) }
@@ -74,14 +76,40 @@ pub fn maps() -> Vec<String> {
 }
 
 fn near(a: f32, b: f32) -> bool { (a - b).abs() < 1.0 }
+/// a slot of the game at `at` is the one of a line with the old place `o`. The heights of two slots differ between the
+/// map and the prefab (Fire Station large 2: 10.8 cm, Sawmill large 5: 8 cm)
+pub fn same_place(at: [f32; 3], o: [f32; 3]) -> bool { near(at[0], o[0]) && near(at[1], o[1]) && (at[2] - o[2]).abs() < 20.0 }
+
+/// Which lines of layout.txt: moves of the game's slots, or moves of our new slots (made in the game with F8)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Of { Game, New }
+impl Line {
+    /// copies have FName numbers from 1000 (apply_new), slot actors of the game do not (base_maps.txt)
+    fn of(&self) -> Of { if self.name.rsplit_once('_').and_then(|x| x.1.parse::<u32>().ok()).is_some_and(|n| n >= 1000) { Of::New } else { Of::Game } }
+}
+fn read_of(of: Of) -> Vec<Line> { read().into_iter().filter(|l| l.of() == of).collect() }
+/// Map packages of these lines, as pak paths.
+pub fn maps_of(of: Of) -> Vec<String> {
+    let mut v: Vec<String> = read_of(of).iter().filter_map(|l| l.pkg.as_deref().and_then(map_pak)).collect();
+    v.sort(); v.dedup(); v
+}
+/// Names of the prefabs a line may change: its own base. Other bases can have a slot at the same place (Suburban Home
+/// and Suburban Home 03). Empty = not known, every prefab.
+fn own_prefabs(rows: &[crate::basemap::Row], l: &Line) -> Vec<String> {
+    let Some(pkg) = l.pkg.as_deref() else { return vec![] };
+    let of_map: Vec<_> = rows.iter().filter(|r| r.1 == pkg).collect();
+    let named: Vec<_> = of_map.iter().copied().filter(|r| r.2 == l.name).collect();
+    let mut v: Vec<String> = if named.is_empty() { of_map } else { named }.iter().map(|r| crate::basemap::stem(&r.0).to_lowercase()).collect();
+    v.sort(); v.dedup(); v
+}
 
 /// The slot actors of a base are placed in the map (umap): their root SceneComponent has RelativeLocation
 /// (relative to the base "Prefab" component) and, when not zero, RelativeRotation right after it.
 /// Patches the lines of this map. A missing RelativeRotation is inserted: the export is copied to the end of the
 /// file (before the closing package tag) with the new property, and its export entry points there.
 /// Returns (new bytes, moved slots, lines of this map without exactly one match).
-pub fn apply_map(pak_path: &str, d: &[u8]) -> Result<(Vec<u8>, usize, usize), String> {
-    let lines: Vec<Line> = read().into_iter().filter(|l| l.pkg.as_ref().and_then(|p| p.strip_prefix("/Game/")).map(|p| format!("StateOfDecay2/Content/{p}.umap")).as_deref() == Some(pak_path)).collect();
+pub fn apply_map(pak_path: &str, d: &[u8], of: Of) -> Result<(Vec<u8>, usize, usize), String> {
+    let lines: Vec<Line> = read_of(of).into_iter().filter(|l| l.pkg.as_ref().and_then(|p| p.strip_prefix("/Game/")).map(|p| format!("StateOfDecay2/Content/{p}.umap")).as_deref() == Some(pak_path)).collect();
     let props = parse(d).map_err(|e| e.to_string())?;
     let h = header(d).map_err(|e| e.to_string())?;
     let f = |i: usize| if let Val::F32(x) = props[i].val { Some(x) } else { None };
@@ -92,7 +120,7 @@ pub fn apply_map(pak_path: &str, d: &[u8]) -> Result<(Vec<u8>, usize, usize), St
     for l in &lines {
         let hits: Vec<usize> = (0..props.len().saturating_sub(2)).filter(|&i| {
             props[i].path.ends_with(":SceneComponent.RelativeLocation.x") && props[i + 1].path.ends_with(".RelativeLocation.y") && props[i + 2].path.ends_with(".RelativeLocation.z")
-                && f(i).is_some_and(|x| near(x, l.o[0])) && f(i + 1).is_some_and(|y| near(y, l.o[1])) && f(i + 2).is_some_and(|z| near(z, l.o[2]))
+                && matches!((f(i), f(i + 1), f(i + 2)), (Some(x), Some(y), Some(z)) if same_place([x, y, z], l.o))
         }).collect();
         if hits.len() != 1 { bad += 1; continue; }
         let i = hits[0];
@@ -151,14 +179,17 @@ fn cur<'a>(d: &'a Data, out: &'a BTreeMap<usize, Vec<u8>>, ai: usize) -> &'a [u8
 type SlotFields = BTreeMap<String, usize>;
 
 /// Patches matching slots into `out` (on top of earlier changes there). Returns (moved slots, lines without a unique match).
-pub fn apply(d: &Data, out: &mut BTreeMap<usize, Vec<u8>>) -> (usize, usize) {
-    let lines = read();
+pub fn apply(d: &Data, out: &mut BTreeMap<usize, Vec<u8>>, of: Of) -> (usize, usize) {
+    let lines = read_of(of);
     if lines.is_empty() { return (0, 0); }
+    let rows = crate::basemap::read_cache().unwrap_or_default();
+    let own: Vec<Vec<String>> = lines.iter().map(|l| own_prefabs(&rows, l)).collect();
     let mut hits: Vec<Vec<(usize, SlotFields)>> = lines.iter().map(|_| vec![]).collect();
     let mut props: BTreeMap<usize, Vec<Prop>> = BTreeMap::new();
     for (ai, a) in d.assets.iter().enumerate().filter(|(_, a)| is_prefab(&a.short)) {
         let pr = if out.contains_key(&ai) { parse(cur(d, out, ai)).unwrap_or_default() } else { a.props.clone() };
-        for (li, f) in slots_of_lines(&pr, &lines) { hits[li].push((ai, f)); }
+        let name = crate::basemap::stem(&a.short).to_lowercase();
+        for (li, f) in slots_of_lines(&pr, &lines) { if own[li].is_empty() || own[li].contains(&name) { hits[li].push((ai, f)); } }
         props.insert(ai, pr);
     }
     let (mut ok, mut bad) = (0, 0);
@@ -182,7 +213,7 @@ fn slots_of_lines(pr: &[Prop], lines: &[Line]) -> Vec<(usize, SlotFields)> {
     for (_, f) in slots(pr) {
         let g = |k: &str| f.get(k).and_then(|&i| if let Val::F32(x) = pr[i].val { Some(x) } else { None });
         let (Some(x), Some(y), Some(z)) = (g("Translation.x"), g("Translation.y"), g("Translation.z")) else { continue };
-        let here = |l: &Line| near(x, l.o[0]) && near(y, l.o[1]) && near(z, l.o[2]);
+        let here = |l: &Line| same_place([x, y, z], l.o);
         v.extend(lines.iter().enumerate().filter(|(_, l)| here(l)).map(|(li, _)| (li, f.clone())));
     }
     v
@@ -222,12 +253,24 @@ pub fn slot_list(props: &[Prop]) -> BTreeMap<usize, (String, String, bool, f32, 
 /// The game holds the slots of a base in a fixed array of 24 and does not check it: slot 25 writes over the outposts
 /// (exe build 16535856, constructor 0x1409d6660). Removed slots ("#del") count too: their element stays.
 pub const BASE_SLOTS_MAX: usize = 24;
+/// The same with our DLL without limits (tools\tunernative idtable.rs).
+pub const BASE_SLOTS_PATCHED: usize = 64;
+/// How many slots a base may have in this game: 64 only when our DLL is in the game folder and its patch is on.
+pub fn slots_max(game_paks: &str) -> usize {
+    let win64 = std::path::Path::new(game_paks).join(r"..\..\Binaries\Win64");
+    let dll = std::fs::read(win64.join("dwmapi.dll")).unwrap_or_default();
+    let mark = b"base slots 24 -> 64";
+    let patched = !win64.join("no_idtable.txt").exists() && dll.windows(mark.len()).any(|w| w == mark);
+    if patched { BASE_SLOTS_PATCHED } else { BASE_SLOTS_MAX }
+}
+/// Buttons of new slots on the base screen: on when this file exists. Not checked in the game yet, so off at first.
+pub fn menu_path() -> std::path::PathBuf { dir_path().join("menu_buttons.txt") }
 
 fn is_data_prefab(short: &str) -> bool { short.starts_with("GameSystems/BaseManagement/") && short.contains("_prefab") }
 
 /// New slots: clone actors into `maps` (pak path -> bytes, read from the game paks when missing), grow the base prefabs
 /// in `out`. Returns the new buttons per prefab asset (new UIName, source UIName) and a report.
-pub fn apply_new(d: &Data, out: &mut BTreeMap<usize, Vec<u8>>, maps: &mut BTreeMap<String, Vec<u8>>, read_pak: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<(BTreeMap<usize, Vec<(String, String)>>, Vec<String>), String> {
+pub fn apply_new(d: &Data, out: &mut BTreeMap<usize, Vec<u8>>, maps: &mut BTreeMap<String, Vec<u8>>, max: usize, read_pak: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<(BTreeMap<usize, Vec<(String, String)>>, Vec<String>), String> {
     let mut btn: BTreeMap<usize, Vec<(String, String)>> = BTreeMap::new();
     let mut rep = vec![];
     // clone name -> (its source actor, dead): a line whose source is a dead clone (not in the map) uses that clone's source
@@ -248,7 +291,7 @@ pub fn apply_new(d: &Data, out: &mut BTreeMap<usize, Vec<u8>>, maps: &mut BTreeM
             if let Some((&i, _)) = sl.iter().find(|(_, s)| s.0 == id) { found = Some((ai, i, sl.len(), sl[&i].1.clone())); break; }
         }
         let (ai, src, count, src_ui) = found.ok_or(format!("slot {id} ({}) not in any base prefab", n.actor))?;
-        if count >= BASE_SLOTS_MAX { return Err(crate::i18n::f("На базе {} больше {} мест, игра столько не держит. Убери лишние новые места.", &[&crate::basemap::stem(&d.assets[ai].short), &BASE_SLOTS_MAX])); }
+        if count >= max { return Err(crate::i18n::f("На базе {} больше {} мест, игра столько не держит. Убери лишние новые места.", &[&crate::basemap::stem(&d.assets[ai].short), &max])); }
         let grown = sod2pak::uasset::grow_array(cur(d, out, ai), "FacilitySlotResources", src, count + 1, 0xd1).map_err(|e| e.to_string())?;
         let pr = parse(&grown).map_err(|e| e.to_string())?;
         let mut b = grown.clone();
@@ -301,7 +344,7 @@ pub fn menus(d: &Data, out: &BTreeMap<usize, Vec<u8>>, btn: &BTreeMap<usize, Vec
         let dead: Vec<&String> = b.iter().filter(|x| x.1.is_empty()).map(|x| &x.0).collect();
         let slots = slot_list(&pr).into_values().filter(|s| !s.1.is_empty() && !dead.contains(&&s.1)).map(|s| (s.1, s.2, s.3, s.4)).collect();
         let new = b.iter().filter(|x| !x.1.is_empty()).cloned().collect();
-        v.push(sod2pak::iggy::BaseMenu { slots, new, boxes: Vec::new() }); // outlines off: they crashed the base menu (iggy_w64.dll, 2026-12-12); fn outlines kept
+        v.push(sod2pak::iggy::BaseMenu { slots, new, boxes: Vec::new() }); // outlines off: they crashed the base menu (iggy_w64.dll); fn outlines kept
     }
     v
 }
@@ -352,7 +395,7 @@ pub fn outlines(d: &Data, data_short: &str) -> Vec<([f32; 5], u8)> {
     }
     let _ = pts;
     // Base bounds = the game's safe zone circle (kind 2: [cx, cy, r, r, 0]).
-    // Exe (verified 2026-12-13): SiteManager CalculateSafezoneSphereForSite 0x140696bb0 -> TaggedManager 0x1406d7f20:
+    // Exe (verified): SiteManager CalculateSafezoneSphereForSite 0x140696bb0 -> TaggedManager 0x1406d7f20:
     // center = middle of the 2D box around the building volume boxes; radius = ClaimedSafeZoneRadiusCurve (flat 7250).
     let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
     for (b, k) in &v {
@@ -394,3 +437,7 @@ mod tests {
         assert!(!b.dead && b.shelter.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "layout_tests.rs"]
+mod game_tests;

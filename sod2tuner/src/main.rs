@@ -12,6 +12,7 @@ mod basetab;
 mod basemap;
 mod game;
 mod checks;
+mod credits;
 mod rules;
 mod tex;
 mod gamedb;
@@ -121,7 +122,7 @@ fn rule_hits(r: &Rule, assets: &[Asset]) -> Vec<(usize, usize)> {
 }
 
 fn new_val(r: &Rule, v: &Val, m: f32) -> Val {
-    // Backpack UI shows at most BAG_MAX slots (vanilla max 8; 16 broke the panel, 2026-12-05)
+    // Backpack UI shows at most BAG_MAX slots (vanilla max 8; 16 broke the panel)
     const BAG_MAX: f32 = 16.0;
     let f = |x: f32| {
         if r.is_zoom() { return rules::zoomed(x, m); }
@@ -241,7 +242,7 @@ impl App {
         // outposts are slots too: FacilityManagerBp.OutpostSlotResources has 8 entries (Outpost1..8), so the limit stat
         // alone stops at 8. With the limit multiplier > 1 the array grows to ceil(8 x mult) (copies of Outpost8).
         let om = self.cfg.mult.get("outposts").copied().unwrap_or(1.0);
-        // OFF 2026-12-13: the 32-cell FacilityManagerBp from here crashed the game at load; the 16-cell one in mods\960-Outposts16_P.pak (sod2pak grow) works
+        // OFF: the 32-cell FacilityManagerBp from here crashed the game at load; the 16-cell one in mods\960-Outposts16_P.pak (sod2pak grow) works
         if false && om > 1.0 + 1e-6 {
             let fm = "StateOfDecay2/Content/GameSystems/Facility/FacilityManagerBp.uasset";
             let n = ((8.0 * om).ceil() as usize).clamp(8, 64);
@@ -294,7 +295,7 @@ impl App {
         Ok(f("Убрано модов: {}. Они в {}", &[&n, &dir.display()]))
     }
     /// Intro videos (Microsoft, Undead Labs, UE4) = one file Content\Movies\Logos.bk2.
-    /// Off = rename to Logos.bk2.off (game starts fine, tested 2026-12-06). On = rename back.
+    /// Off = rename to Logos.bk2.off (game starts fine, tested). On = rename back.
     fn movies(&self) -> PathBuf { Path::new(&self.cfg.game_paks).parent().map(|p| p.join("Movies")).unwrap_or_default() }
     fn intro_on(&self) -> bool { !self.movies().join("Logos.bk2.off").exists() }
     fn toggle_intro(&self) -> Result<String, String> {
@@ -404,31 +405,56 @@ fn plural_free(t: &str) -> String {
 pub(crate) fn write_layout(d: &Data, gp: &str, mp: &str) -> Result<String, String> {
     let mut out = BTreeMap::new();
     let mut maps: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let (btn, mut rep) = layout::apply_new(d, &mut out, &mut maps, &|m| read_from_paks(gp, m))?;
-    let (ok, bad) = layout::apply(d, &mut out);
+    let read = |m: &str| read_from_paks(gp, m);
+    // first the game's own slots, then the new ones: a new slot may stand where a slot of the game was
+    let (mut ok, mut bad) = layout::apply(d, &mut out, layout::Of::Game);
+    let mut moved = vec![];
+    for m in layout::maps_of(layout::Of::Game) {
+        let (nb, mok, mbad) = layout::apply_map(&m, &read(&m)?, layout::Of::Game)?;
+        moved.push(format!("{m}: {mok} slots moved, {mbad} not matched"));
+        maps.insert(m, nb);
+    }
+    let (btn, mut rep) = layout::apply_new(d, &mut out, &mut maps, layout::slots_max(gp), &read)?;
+    let own = layout::apply(d, &mut out, layout::Of::New);
+    (ok, bad) = (ok + own.0, bad + own.1);
+    rep.extend(moved);
     let mut files: Vec<(String, Vec<u8>)> = out.iter().map(|(&i, b)| (d.assets[i].pak_path.clone(), b.clone())).collect();
     // the slot actors themselves are placed in the map: patch it too
     for m in layout::maps() {
-        let bytes = match maps.remove(&m) { Some(b) => b, None => read_from_paks(gp, &m)? };
-        let (nb, mok, mbad) = layout::apply_map(&m, &bytes)?;
-        rep.push(format!("{m}: {mok} slots moved, {mbad} not matched, {} bytes", nb.len()));
+        let bytes = match maps.remove(&m) { Some(b) => b, None => read(&m)? };
+        let (nb, mok, mbad) = layout::apply_map(&m, &bytes, layout::Of::New)?;
+        rep.push(format!("{m}: {mok} new slots moved, {mbad} not matched, {} bytes", nb.len()));
         files.push((m, nb));
     }
     // base menu: buttons by the real slot positions, new buttons
-    // OFF (2026-12-12 "без экрана в игре"): the base_layouts patch crashed the base menu; new slots are built with E in the world
-    const MENU_PATCH: bool = false;
-    let menus = if MENU_PATCH { layout::menus(d, &out, &btn) } else { Vec::new() };
+    // off at first: an older base_layouts patch crashed the base menu; new slots are built with E in the world
+    let menus = if layout::menu_path().exists() { layout::menus(d, &out, &btn) } else { Vec::new() };
     if !menus.is_empty() {
         let bl = "StateOfDecay2/Content/Art/UI/base_layouts.uasset";
-        let (b, log) = sod2pak::iggy::patch_base_layouts(&read_from_paks(gp, bl)?, &menus).map_err(|e| e.to_string())?;
-        rep.push(log.trim().replace('\n', "; "));
-        files.push((bl.into(), b));
+        let old = read(bl)?;
+        let mut new = old.clone();
+        for m in &menus {
+            // two bases can have the same button names: then the right screen is not known, the base stays without new buttons
+            match sod2pak::iggy::patch_base_layouts(&new, std::slice::from_ref(m)) {
+                Ok((b, log)) => { new = b; rep.push(log.trim().replace('\n', "; ")); }
+                Err(e) => rep.push(format!("no new buttons on the base screen: {e}")),
+            }
+        }
+        if new != old { files.push((bl.into(), new)); }
+    }
+    if files.is_empty() && bad == 0 && layout::nothing_listed() {
+        // both lists are empty: the pak of an earlier list must not stay, the game would keep its slots
+        let old = Path::new(mp).join("920-SoD2TunerLayout_P.pak");
+        if old.exists() { fs::remove_file(&old).map_err(|e| e.to_string())?; }
+        let _ = fs::write(layout::map_path(), "");
+        return Ok("no slots in the lists, layout pak removed".into());
     }
     if files.is_empty() { return Err(format!("no slot matched ({bad} lines)")); }
     let meta = serde_json::json!({"author": "SoD2 Tuner", "display_name": "SoD2 Tuner Layout", "pak_name": "SoD2TunerLayout", "version": "1.0", "description": "base slot layout and new base slots"});
     files.push(("StateOfDecay2/metadata.json".into(), serde_json::to_vec_pretty(&meta).unwrap()));
     let target = Path::new(mp).join("920-SoD2TunerLayout_P.pak");
-    sod2pak::write_pak(&target, &files).map_err(|e| e.to_string())?;
+    // no pak = no map of it: the DLL takes the map as "the pak holds these slots" and allows live slots
+    sod2pak::write_pak(&target, &files).map_err(|e| { let _ = fs::remove_file(layout::map_path()); e.to_string() })?;
     Ok(format!("prefabs: {ok} slots moved, {bad} not matched; {}; {} files -> {}", rep.join("; "), files.len() - 1, target.display()))
 }
 

@@ -132,3 +132,98 @@ fn app_pictures() {
         c.save(&dir.join(format!("{name}_{size}.png")));
     }
 }
+
+/// Drives the page «Места базы» like a user: place two slots side by side, turn, drag, undo; checks newslots.txt.
+/// `SOD2_PICS=<folder> LOCALAPPDATA=<copy with base_maps.txt> <test exe> base_plan_edit --ignored`
+#[cfg(feature = "base_slots")]
+#[test]
+#[ignore]
+fn base_plan_edit() {
+    let dir = PathBuf::from(std::env::var("SOD2_PICS").unwrap());
+    assert!(!find_mod_paks().contains(r"AppData\Local\StateOfDecay2"), "only on a copy");
+    i18n::set_en(std::env::var("SOD2_EN").is_ok());
+    let _ = fs::write(layout::new_path(), "");
+    let _ = fs::write(layout::path(), "");
+    let mut cfg = Saved { game_paks: find_game_paks(), mod_paks: "x".into(), mult: Default::default(), en: i18n::en() };
+    for r in rules() { cfg.mult.insert(r.id.into(), 1.0); }
+    let data = Arc::new(Mutex::new(Some(load(&cfg.game_paks))));
+    let mut app = App { cfg, data, loading: false, status: String::new(), conflicts: vec![], tab: 2, save: None };
+    let size = std::env::var("SOD2_SIZE").unwrap_or("1920x1040".into());
+    let (w, h) = size.split_once('x').unwrap();
+    let (ctx, mut c, mut time) = (egui::Context::default(), Canvas::new(w.parse().unwrap(), h.parse().unwrap()), 0.0);
+    set_fonts(&ctx);
+    let mut step = |app: &mut App, c: &mut Canvas, e: Vec<egui::Event>| { time += 0.1; frame_with(&ctx, app, c, time, e); };
+    for _ in 0..4 { step(&mut app, &mut c, vec![]); }
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let key = |key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let point = |s: &str| -> egui::Pos2 { let v = std::env::var(s).unwrap(); let (x, y) = v.split_once(',').unwrap(); egui::pos2(x.parse().unwrap(), y.parse().unwrap()) };
+    let news = || layout::read_new().iter().map(|n| n.n).collect::<Vec<_>>();
+    c.save(&dir.join(format!("plan_0_{size}.png")));
+    if std::env::var("SOD2_SMALL").is_err() { return; }
+    let (small, at, near, far) = (point("SOD2_SMALL"), point("SOD2_AT"), point("SOD2_NEAR"), point("SOD2_FAR"));
+    let mut click = |app: &mut App, c: &mut Canvas, p| { step(app, c, vec![egui::Event::PointerMoved(p)]); step(app, c, vec![button(p, true)]); step(app, c, vec![button(p, false)]); step(app, c, vec![]); };
+    click(&mut app, &mut c, small);
+    click(&mut app, &mut c, at);
+    let first = news();
+    assert_eq!(first.len(), 1);
+    click(&mut app, &mut c, small);
+    click(&mut app, &mut c, near);
+    let two = news();
+    assert_eq!(two.len(), 2);
+    let gap = (two[1][0] - two[0][0]).hypot(two[1][1] - two[0][1]);
+    println!("two slots {two:?}, distance {gap}");
+    c.save(&dir.join(format!("plan_1_{size}.png")));
+    let mut time2 = 1000.0;
+    let mut step = |app: &mut App, c: &mut Canvas, e: Vec<egui::Event>| { time2 += 0.1; frame_with(&ctx, app, c, time2, e); };
+    step(&mut app, &mut c, vec![key(egui::Key::E, Default::default())]);
+    step(&mut app, &mut c, vec![]);
+    let turned = news();
+    println!("turn {} -> {}", two[1][4], turned[1][4]);
+    assert!(((turned[1][4] - two[1][4]).rem_euclid(360.0) - 15.0).abs() < 0.1);
+    step(&mut app, &mut c, vec![egui::Event::PointerMoved(near)]);
+    step(&mut app, &mut c, vec![button(near, true)]);
+    for k in 1..=5 { step(&mut app, &mut c, vec![egui::Event::PointerMoved(near + (at - near) * (k as f32 / 5.0))]); }
+    assert_eq!(news(), turned, "nothing is written during the drag");
+    c.save(&dir.join(format!("plan_2_{size}.png")));
+    for k in 1..=5 { step(&mut app, &mut c, vec![egui::Event::PointerMoved(at + (far - at) * (k as f32 / 5.0))]); }
+    step(&mut app, &mut c, vec![button(far, false)]);
+    step(&mut app, &mut c, vec![]);
+    let moved = news();
+    assert!(moved[1][0] != turned[1][0] && moved[0] == turned[0] && moved[1][4] == turned[1][4]);
+    c.save(&dir.join(format!("plan_3_{size}.png")));
+    let z = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+    for want in [&turned, &two, &first] {
+        step(&mut app, &mut c, vec![key(egui::Key::Z, z)]);
+        step(&mut app, &mut c, vec![]);
+        assert_eq!(&news(), want);
+    }
+    step(&mut app, &mut c, vec![key(egui::Key::Z, z)]);
+    assert!(news().is_empty());
+    if std::env::var("SOD2_GAME").is_err() { return; }
+    // a slot of the game at SOD2_GAME: selected, turned, dragged, taken back
+    let own = point("SOD2_GAME");
+    let lines = || layout::read().iter().map(|l| (l.o, l.n, l.name.clone(), l.pkg.clone())).collect::<Vec<_>>();
+    step(&mut app, &mut c, vec![egui::Event::PointerMoved(own)]);
+    for down in [true, false] { step(&mut app, &mut c, vec![button(own, down)]); }
+    step(&mut app, &mut c, vec![]);
+    assert!(lines().is_empty(), "a click only selects");
+    c.save(&dir.join(format!("game_0_{size}.png")));
+    step(&mut app, &mut c, vec![key(egui::Key::E, Default::default())]);
+    step(&mut app, &mut c, vec![]);
+    let turned = lines();
+    assert_eq!(turned.len(), 1);
+    let mut from = own;
+    for to in [far, own] {
+        step(&mut app, &mut c, vec![egui::Event::PointerMoved(from)]);
+        step(&mut app, &mut c, vec![button(from, true)]);
+        for k in 1..=5 { step(&mut app, &mut c, vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 5.0))]); }
+        step(&mut app, &mut c, vec![button(to, false)]);
+        step(&mut app, &mut c, vec![]);
+        println!("game slot {:?}", lines());
+        assert!(lines().len() == 1 && news().is_empty() && lines()[0].0 == turned[0].0 && lines()[0].1[4] == turned[0].1[4]);
+        if to == far { assert!(lines()[0].1[0] != turned[0].1[0]); c.save(&dir.join(format!("game_1_{size}.png"))); }
+        from = to;
+    }
+    for _ in 0..3 { step(&mut app, &mut c, vec![key(egui::Key::Z, z)]); step(&mut app, &mut c, vec![]); }
+    assert!(lines().is_empty(), "all taken back");
+}

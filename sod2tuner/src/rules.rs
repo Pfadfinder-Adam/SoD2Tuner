@@ -22,6 +22,12 @@ fn in_dir(a: &str, d: &str) -> bool { a.starts_with(d) }
 fn weight(p: &Prop, _: &[Prop]) -> bool { ends(p, ".WeightInfo.Weight") || ends(p, ".Resource.Weight.Value") }
 fn curve_value(p: &Prop, _: &[Prop]) -> bool { tail(p).contains("FloatCurve.Keys[") && p.path.ends_with(".value") }
 
+/// a cost in prestige: money of the account, not of the community, so it stays as it is
+fn costs_prestige(p: &Prop, all: &[Prop]) -> bool {
+    let kind = p.path.replace(".Amount", ".ResourceType");
+    all.iter().any(|q| q.path == kind && matches!(&q.val, Val::Text(t) if t.ends_with("::Prestige")))
+}
+
 pub fn rules() -> Vec<Rule> {
     vec![
         Rule { id: "stack", group: "Инвентарь", label: "Размер стака предметов",
@@ -95,6 +101,10 @@ pub fn rules() -> Vec<Rule> {
         Rule { id: "fac_mods", group: "База", label: "Слоты модулей у построек",
             hint: "Сколько модулей можно поставить в одну постройку. Оригинал 1. Одно значение для всех построек с модулями.",
             asset: |a| a.ends_with("FacilityModManagementActions/FacilityMods_ManageAction_OneSlot.uasset"), prop: |p, _| ends(p, ".NumModSlots"), int: true, min1: true },
+        Rule { id: "act_cost", group: "База", label: "Цена стройки и действий построек",
+            hint: "Материалы, влияние и предметы за постройку, улучшение, крафт и другие действия построек. 0.5 = в 2 раза дешевле. Не меньше 1.",
+            asset: |a| in_dir(a, "GameSystems/Facility/"),
+            prop: |p, all| !costs_prestige(p, all) && (tail(p).contains("ResourceCostLevels[") || tail(p).contains("ItemCostLevels[")) && ends(p, ".Amount") && !matches!(p.val, Val::F32(x) if x < 1.0) && !matches!(p.val, Val::I32(x) if x < 1), int: true, min1: true },
         Rule { id: "act_time", group: "База", label: "Время стройки и действий построек",
             hint: "Время постройки, улучшения, установки модулей, крафта и других действий построек. 0.5 = в 2 раза быстрее.",
             asset: |a| in_dir(a, "GameSystems/Facility/"), prop: |p, _| tail(p).contains("TimeCostLevels[") && ends(p, ".TimeInSeconds"), int: false, min1: false },

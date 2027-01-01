@@ -106,6 +106,8 @@ fn patch_base(g: &mut Iggy, b: &BaseMenu, log: &mut String) -> R<()> {
         let n = draw_boxes(g, start, pl, &b.boxes, &fit)?;
         *log += &format!("{n} outline lines\n");
     }
+    let (old, new) = raise_depth_limit(g, start)?;
+    *log += &format!("depth limit {old} -> {new}\n");
     *log += &format!(
         "layout of {first}: {} buttons placed, scale {:.4} px/unit\n",
         b.slots.len(),
@@ -167,10 +169,28 @@ fn add_buttons(
         let nx = g.next(c);
         g.set_ptr(n, nx);
         g.set_ptr(c, Some(n));
+        if nx.is_none() {
+            g.set_ptr(start - 8, Some(n));
+        }
         by.insert(nn.clone(), n);
         *log += &format!("button {nn} (copy of {src}, depth {d})\n");
     }
     Ok(by)
+}
+
+/// The record of a sprite before its first command: u16 at -30 = greatest depth + 1, pointer to the first command at -16,
+/// to the last one at -8. The game keeps a table of that many entries; a button deeper than that is outside it.
+/// Raises the number when needed; returns (old, new).
+pub fn raise_depth_limit(g: &mut Iggy, start: i64) -> R<(u16, u16)> {
+    let chain = g.chain(start);
+    if g.target(start - 16) != Some(start) || g.target(start - 8) != chain.last().copied() {
+        return Err("sprite record not as expected".into());
+    }
+    let deepest = chain.iter().filter(|&&c| g.is_place(c)).map(|&c| g.u16at(c + 40)).max();
+    let old = g.u16at(start - 30);
+    let new = old.max(deepest.unwrap_or(0) + 1);
+    g.set_u16(start - 30, new);
+    Ok((old, new))
 }
 
 /// The drawn plan: the first unnamed place command of the list.
